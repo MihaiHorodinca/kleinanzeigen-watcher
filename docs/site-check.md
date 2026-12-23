@@ -1,5 +1,7 @@
 # Site check, 2026-12-23
 
+The ads in the saved pages were later replaced with made-up ones (titles, texts, numbers, photo links, sellers). Markup, prices, places and times are unchanged. "Real" below refers to the original pages.
+
 Four search pages, saved about 14:23 Berlin time with plain `httpx` from the home network. All came back as HTTP 200 with the results in the HTML, so no browser is needed. Four requests say nothing about blocking at a regular pace.
 
 ## Does a price range drop VB and free ads?

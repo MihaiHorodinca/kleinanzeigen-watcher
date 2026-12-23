@@ -1,4 +1,4 @@
-"""Hand-made pages (synthetic_*). Tests on real saved pages are in test_saved_pages.py."""
+"""Hand-made pages (synthetic_*). Tests on saved pages are in test_saved_pages.py."""
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path

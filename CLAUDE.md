@@ -106,10 +106,16 @@ Things that must stay true:
 - Network errors do not use up a message's 3 attempts. It stays queued for the next run.
 - `httpx` logging stays at WARNING, because Telegram request URLs contain the token.
 
+## Commits and the public copy
+
+- **Every commit must be fit to publish.** No real ads (texts, numbers, photo links, shop names), no private people's names or email addresses, nothing from `.env`. This repository is set to commit with the GitHub no-reply address.
+- **Do not push this repository.** Its files are clean, but commits before 2026-12-23's clean-up still hold real ads and the owner's email address.
+- The public version is <https://github.com/MihaiHorodinca/kleinanzeigen-watcher>, with its own history, in `C:\Users\Mihai\Projects\kleinanzeigen-watcher-public`. To update it, when the owner asks: copy all tracked files over, run the tests there, commit and push.
+
 ## Tests
 
 ```powershell
 .venv\Scripts\python -m pytest -n 4
 ```
 
-Offline, against `tests/fixtures/`: hand-made pages named `synthetic_*`. Real saved pages (`kommode_*`) are not in this repository, because they contain other people's ads. Run them before every deploy. If the site's markup changes, save a new page there and fix `parse.py`.
+Offline, against `tests/fixtures/`: saved pages named `kommode_*` (the site's real markup with made-up ads) and hand-made ones named `synthetic_*`. Run them before every deploy. If the site's markup changes, save a new page there, replace its ads and visit IDs with made-up data before committing, and fix `parse.py`.
