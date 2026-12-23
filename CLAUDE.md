@@ -110,9 +110,9 @@ Things that must stay true:
 
 `origin` is public: <https://github.com/MihaiHorodinca/kleinanzeigen-watcher>.
 
-- **Every commit must be fit to publish.** No real ads (texts, numbers, photo links, shop names), no private people's names or email addresses, nothing from `.env`. This repository is set to commit with the GitHub no-reply address.
+- **Every commit must be fit to publish.** No real ads (texts, numbers, photo links, shop names), no other people's names or contact details, nothing from `.env`. The owner's own name and email address are fine (their decision, 2026-12-23).
 - **Push only when the owner asks**, and only the branch they mean.
-- The history from before 2026-12-23 was replaced because it held real ads and an email address. Never merge, restore or push commits from it. The owner has a backup outside this folder.
+- The history from before 2026-12-23 was replaced because it held real ads. Never merge, restore or push commits from it. The owner has a backup outside this folder.
 
 ## Tests
 
