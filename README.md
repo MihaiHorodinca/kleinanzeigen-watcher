@@ -1,6 +1,6 @@
 # Kleinanzeigen Watcher
 
-Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed rules, and sends each match to your private Telegram chat. No login, no AI, no open ports.
+Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed rules, and sends each match to one Telegram chat, private or a group. No login, no AI, no open ports.
 
 - **Set up, update, back up:** [docs/deployment.md](docs/deployment.md)
 - **Move to the Linux machine:** [docs/move-to-linux.md](docs/move-to-linux.md)
@@ -12,7 +12,7 @@ Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed 
 ## Quick start
 
 1. Install Docker ([deployment.md](docs/deployment.md)).
-2. Copy `.env.example` to `.env` and fill in the bot token and your chat ID.
+2. Copy `.env.example` to `.env` and fill in the bot token and your chat ID, or a [group](docs/deployment.md#using-it-in-a-group).
 3. Run `docker compose up -d --build`.
 4. In Telegram, send the bot `/test`, then what you are looking for, for example `kommode bis 50`.
 
@@ -34,6 +34,16 @@ Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed 
 **With buttons:** `bis <number>` (maximum price) and `<number> km` at the end are optional; everything before them is a search word. The bot shows the results and buttons for category, place, radius, price, material, colour and condition. Save starts the first run. Places are the towns of Nordrhein-Westfalen; the starting place and radius are in `config/settings.yaml` under `search_defaults`. **Filters** on a saved search opens the same buttons for it. Kleinanzeigen drops filters it does not accept without saying so, so the bot checks each results page and refuses to save anything the page does not confirm.
 
 **With a link**, for everything else: build the search on kleinanzeigen.de with its own filters, then share the address of the results page. Links to saved searches do not work, because they need a login.
+
+### In a group
+
+Everyone in the group can use the bot, and all share the same searches. People can also talk there, so the bot reacts only to:
+
+- commands, such as `/add kommode bis 50`
+- links to a search; links to a single ad are left alone
+- the answer to its own question: plain text within 10 minutes from the person who started that step, or a reply to the bot's message from anyone
+
+There is one open step for the whole group. If two people start something at once, the newer one wins. 👍/👎 is shared too: the latest tap counts.
 
 ## How ads are judged
 

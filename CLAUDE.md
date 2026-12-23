@@ -1,6 +1,6 @@
 # Kleinanzeigen Watcher
 
-An unattended service that checks saved kleinanzeigen.de searches every 15 minutes, applies fixed rules, and sends matching ads to the owner's private Telegram chat. Python 3.12, SQLite, one Docker container. No AI, no login, no web interface, no HTTP API.
+An unattended service that checks saved kleinanzeigen.de searches every 15 minutes, applies fixed rules, and sends matching ads to one Telegram chat: the owner's private chat or a group. Python 3.12, SQLite, one Docker container. No AI, no login, no web interface, no HTTP API.
 
 It is **live**: the container on this PC messages a real person. Treat commands here as production commands.
 
@@ -74,7 +74,7 @@ Schema: `watcher/storage/migrations/001_init.sql`. Times are UTC ISO strings.
 | `runs` | One row per run; `outcome` = `ok`, `blocked`, `error`, `skipped` |
 | `notifications` | Outbox: `match`, `header`, `alert`; `state` = `queued`, `sent`, `failed` |
 | `feedback` | 👍/👎 as `up`/`down`; the latest row per ad counts |
-| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at` |
+| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at`, `chat_moved` (`<ID in .env>:<new ID>` after Telegram gave the group a new one) |
 
 `ad_matches.status`: `new` (being judged), `rejected_rule` (see `reject_rule`, `reject_detail`), `seen_baseline` (already online when the search started, never sent), `duplicate` (another search already sent it), `notify_queued`, `notified`, `notify_failed`.
 
@@ -108,6 +108,8 @@ Things that must stay true:
 - A page without ads and without the site's "no results" marker counts as a block, not as zero results.
 - Network errors do not use up a message's 3 attempts. It stays queued, and `Watcher._resend` retries it (`RESEND_SECONDS`) without any request to the site. A resend leaves out messages Telegram has rejected before; those wait for the next run.
 - The search builder saves only what a loaded page confirmed (`check.differences`). `Draft.shown` always belongs to `Draft.query`.
+- In a group (`TELEGRAM_CHAT_ID` below 0), conversation must cause no reply and no page request. `TelegramBot._is_for_bot` decides, and `tests/test_group.py` has the cases. A new step that needs typed input must be part of `SearchDialogs.awaits_text`.
+- Sending code reads `self.chat_id` at the moment of the call, because `_send` changes it when a group moves.
 - `httpx` logging stays at WARNING, because Telegram request URLs contain the token.
 
 ## Commits and the public repository

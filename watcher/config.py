@@ -117,6 +117,6 @@ def load_secrets(env_file: Path = Path(".env")) -> Secrets:
     chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not re.fullmatch(r"\d+:[\w-]+", token):
         raise ConfigError("TELEGRAM_BOT_TOKEN is missing or malformed (see .env.example)")
-    if not re.fullmatch(r"\d+", chat):
-        raise ConfigError("TELEGRAM_CHAT_ID must be your private chat's number (see .env.example)")
+    if not re.fullmatch(r"-?[1-9]\d*", chat):
+        raise ConfigError("TELEGRAM_CHAT_ID must be the number of your private chat or group (see .env.example)")
     return Secrets(SecretStr(token), int(chat))

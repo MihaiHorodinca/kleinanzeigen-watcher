@@ -37,6 +37,11 @@ class Adding:
 
 
 @dataclass
+class Asking:
+    """After /add without text: the next text says what to look for."""
+
+
+@dataclass
 class Editing:
     search_id: int
     field: str  # price | radius | block | required | batch | rename | link
@@ -88,11 +93,11 @@ def rows(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
 
 
 class SearchDialogs:
-    """The one owner's step in progress lives in `pending`; a restart simply forgets it."""
+    """The step in progress lives in `pending`, one for the whole chat; a restart simply forgets it."""
 
     def __init__(self, bot: TelegramBot):
         self.bot = bot
-        self.pending: Adding | Editing | Draft | None = None
+        self.pending: Asking | Adding | Editing | Draft | None = None
         from .builder import SearchBuilder  # builder.py uses the helpers above
         self.builder = SearchBuilder(self)
 
@@ -104,9 +109,26 @@ class SearchDialogs:
         had, self.pending = self.pending is not None, None
         return had
 
+    @property
+    def awaits_text(self) -> bool:
+        """The step can't go on without typed input. In a group, other text is just conversation."""
+        step = self.pending
+        if isinstance(step, Adding):
+            return step.name is None
+        return isinstance(step, (Asking, Editing)) or getattr(step, "view", None) in ("price", "radius", "place")
+
+    @property
+    def takes_reply(self) -> bool:
+        """Typed input is possible, though maybe not needed."""
+        return self.awaits_text or isinstance(self.pending, Adding)
+
+    @property
+    def awaits_link(self) -> bool:
+        return isinstance(self.pending, Editing) and self.pending.field == "link"
+
     async def on_text(self, text: str) -> None:
         step = self.pending
-        if isinstance(step, Editing) and step.field == "link":
+        if self.awaits_link:
             await self._typed_edit(step, text)
         elif extract_url(text):
             await self.start_add(text)
@@ -114,7 +136,7 @@ class SearchDialogs:
             await self._typed_add(step, text)
         elif isinstance(step, Editing):
             await self._typed_edit(step, text)
-        elif step is not None:
+        elif step is not None and not isinstance(step, Asking):
             await self.builder.on_text(step, text)
         else:
             await self.start(text)
@@ -135,7 +157,7 @@ class SearchDialogs:
         if m := re.fullmatch(r"f:(\d+):([a-z]+)(?::(\d+))?(?::(\d+))?", data):
             return await self.builder.on_button(query, int(m[1]), m[2], int(m[3] or 0), int(m[4] or 0))
         # Leaving an edit for something else ends it, so it can't overwrite a later change.
-        if isinstance(self.pending, Editing) or getattr(self.pending, "search", None):
+        if isinstance(self.pending, (Asking, Editing)) or getattr(self.pending, "search", None):
             self.pending = None
         if m := re.fullmatch(r"list:(active|archived)", data):
             await self.bot.edit(query, *await self._list_view(archived=m[1] == "archived"))
@@ -235,7 +257,7 @@ class SearchDialogs:
         states = (SearchState.ARCHIVED,) if archived else (SearchState.ACTIVE, SearchState.PAUSED)
         searches = await repo.list_searches(self.db, *states)
         if not searches:
-            hint = "No searches yet. Send me what you are looking for, like: kommode bis 50"
+            hint = f"No searches yet. {self.bot.how_to_add}"
             return "No archived searches." if archived else hint, None
         lines = ["<b>Archived searches</b>" if archived else "<b>Searches</b>"]
         for s in searches:

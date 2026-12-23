@@ -342,7 +342,7 @@ Every add or edit from Telegram increments `version` and writes a `search_versio
 
 ## Telegram bot
 
-The bot is private: it talks only to `TELEGRAM_CHAT_ID`, uses long polling from the home server, and ignores every other chat without replying. It is the first piece of the shared notification hub, so the sending code sits behind a small `Notifier` interface that other automations can reuse later.
+The bot talks only to `TELEGRAM_CHAT_ID` (a private chat, or since 2026-12-23 a group; see the README for how it behaves there), uses long polling from the home server, and ignores every other chat without replying. It is the first piece of the shared notification hub, so the sending code sits behind a small `Notifier` interface that other automations can reuse later.
 
 **Match card**
 

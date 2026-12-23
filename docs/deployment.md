@@ -28,6 +28,27 @@ For Linux, see [move-to-linux.md](move-to-linux.md).
 
 6. **Check:** send the bot `/test`. Then send it what you are looking for, like `kommode bis 50`.
 
+## Using it in a group
+
+The bot works in one chat only. After the switch, ads and alerts go to the group and no longer to the private chat. Searches and history stay. Buttons on old cards in the private chat stop working.
+
+1. In Telegram, create a group and add the bot and the other people.
+2. Make the bot an **admin** and turn off every optional right. Without admin it sees only commands and replies, not links or typed answers.
+3. Get the group's ID from the log of the running watcher. Send any message in the group first:
+
+   ```powershell
+   docker compose logs watcher | Select-String "Ignoring a group"
+   ```
+
+   On Linux, use `grep` instead of `Select-String`. The number starts with `-`.
+4. In `.env`, set `TELEGRAM_CHAT_ID` to that number, with the `-`. Keep the old value somewhere to switch back.
+5. Apply it with `docker compose up -d --force-recreate`, then send `/test` in the group.
+6. In `@BotFather`, send `/setjoingroups` and choose Disable, so nobody can add the bot to other groups.
+
+Everyone in the group can change searches and pause the watcher. Telegram allows a bot about 20 messages a minute in a group, so a large starter batch arrives in parts.
+
+Telegram sometimes gives a group a new ID, for example when its settings change. The bot follows by itself and posts the new ID; put it into `.env` when you can.
+
 ## Everyday commands
 
 Run these in the project folder. They are the same on Linux.
@@ -86,7 +107,7 @@ The replaced database is kept in the volume as `watcher.before-restore`. Copy `.
 | Problem | What to do |
 | --- | --- |
 | Container keeps restarting | `docker compose logs --tail 20`. Usually `.env` is missing a value, or `settings.yaml` has a typo; the log names it. |
-| Bot does not answer | Check the chat ID in `.env`; other chats are ignored without a reply. Make sure the watcher runs on only one machine. |
+| Bot does not answer | Check the chat ID in `.env`; other chats are ignored without a reply. In a group, it must be an admin, and it ignores ordinary conversation (see "Using it in a group"). Make sure the watcher runs on only one machine. |
 | Log says "Conflict: terminated by other getUpdates request" | A second copy is running somewhere. Stop it. |
 | ⚠️ Blocked | Nothing. It waits and tries again. `/resume` tries at once. |
 | ⚠️ Ads could not be read | The site changed. See "Development" in the README. |
