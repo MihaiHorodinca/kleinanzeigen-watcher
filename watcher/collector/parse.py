@@ -12,8 +12,9 @@ from urllib.parse import urljoin
 
 from selectolax.lexbor import LexborHTMLParser, LexborNode
 
+from watcher.collector.links import BUILDER_ATTRIBUTES, canonical_name, code_parts
 from watcher.config import BERLIN
-from watcher.models import AdSummary, ParsedPage, PriceType
+from watcher.models import AdSummary, Choice, PageFilters, ParsedPage, PriceType
 
 BASE_URL = "https://www.kleinanzeigen.de"
 
@@ -62,6 +63,15 @@ PHOTO_RULE = "rule=$_59."
 # Top ads: the page's embedded data has a topAd flag for each result.
 RESULTS_DATA = "astro-island[props*=resultAds]"
 
+# Filters: what the page offers (FilterChips) and what it applied (the search form)
+OFFERS_DATA = "astro-island[props*=browseMenus]"
+FORM_DATA = "astro-island[props*=categoryName]"
+CANONICAL = "link[rel=canonical]"
+GLOBAL_FILTER_RE = re.compile(r"globalFilters\[(.+)\]")
+# Link filter -> the hidden input that is filled when the site applied it.
+FLAG_INPUTS = {"anbieter": "posterType", "anzeige": "adType", "versand": "shipping", "paketdienst": "shippingCarrier",
+               "direktkaufen": "buyNowEnabled"}
+
 # Posting time
 TIME_RE = re.compile(r"(Heute|Gestern),?\s*(\d{1,2}):(\d{2})")
 DATE_RE = re.compile(r"(\d{1,2})\.(\d{1,2})\.(\d{4})")
@@ -98,6 +108,99 @@ def parse_page(html: str, now: datetime) -> ParsedPage:
         total_count=_total(tree),
         chips=chips,
     )
+
+
+def parse_filters(html: str) -> PageFilters:
+    tree = LexborHTMLParser(html)
+    form = _island(tree, FORM_DATA)
+    menus = _island(tree, OFFERS_DATA).get("browseMenus") or {}
+    hidden: dict[str, str] = {}
+    for node in tree.css("input[type=hidden][name]"):
+        value = (node.attributes.get("value") or "").strip()
+        hidden[node.attributes["name"]] = hidden.get(node.attributes["name"]) or value
+
+    applied = dict(form.get("globalFilters") or {})
+    applied |= {m[1]: value for name, value in hidden.items() if (m := GLOBAL_FILTER_RE.fullmatch(name))}
+    picks = {canonical_name(name): _values(value) for name, value in applied.items()}
+    flags = {flag for flag, name in FLAG_INPUTS.items()
+             if hidden.get(name) and not (flag == "direktkaufen" and hidden[name] == "false")}
+    canonical = tree.css_first(CANONICAL)
+    names = _category_names(form.get("categories") or [])
+    return PageFilters(
+        categories=_categories(menus.get("categoryMenu") or {}, names), category_names=names,
+        attributes=_attributes(menus.get("attributeMenus") or []),
+        words=hidden.get("keywords", ""),
+        category=_id(hidden.get("categoryId")), place=_id(hidden.get("locationId")), radius=_id(hidden.get("radius")),
+        picks={name: values for name, values in picks.items() if name in BUILDER_ATTRIBUTES and values},
+        flags=frozenset(flags),
+        link=(canonical.attributes.get("href") or "") if canonical else "")
+
+
+def _id(value: str | None) -> int | None:
+    return int(value) or None if value and value.isdecimal() else None
+
+
+def _values(value) -> frozenset[str]:
+    parts = value if isinstance(value, list) else str(value or "").split(",")
+    return frozenset(str(p).strip() for p in parts if str(p).strip())
+
+
+def _island(tree: LexborHTMLParser, selector: str) -> dict:
+    """The props of the first matching component, or {} when they can't be read."""
+    for node in tree.css(selector):
+        try:
+            return {key: _plain(pair) for key, pair in json.loads(node.attributes["props"]).items()}
+        except (ValueError, AttributeError, TypeError, IndexError):
+            continue
+    return {}
+
+
+def _plain(pair: list):
+    """Embedded data stores every value as [type, value]: 1 is a list, 0 anything else, [0] is null."""
+    kind, *rest = pair
+    value = rest[0] if rest else None
+    if kind == 1:
+        return [_plain(item) for item in value]
+    return {key: _plain(item) for key, item in value.items()} if isinstance(value, dict) else value
+
+
+def _category_names(categories: list[dict], parent: str = "") -> dict[int, str]:
+    """Number -> "Haus & Garten › Wohnzimmer", for the whole tree."""
+    names = {}
+    for item in categories:
+        name = f"{parent} › {item['categoryName']}" if parent else item["categoryName"]
+        names[item["id"]] = name
+        names |= _category_names(item.get("children") or [], name)
+    return names
+
+
+def _categories(menu: dict, names: dict[int, str]) -> list[Choice]:
+    counts: dict[int, int] = {}
+
+    def walk(item: dict) -> None:
+        for hidden in item.get("hiddenMenuItems") or []:
+            counts[hidden["categoryId"]] = hidden["count"]
+        for child in item.get("menuItems") or []:
+            parts = code_parts(child.get("url") or "")
+            if parts and parts.category:
+                counts[parts.category] = child["count"]
+            walk(child)
+    walk(menu)
+    found = [Choice(str(number), names[number], count) for number, count in counts.items() if count and number in names]
+    return sorted(found, key=lambda c: -c.count)
+
+
+def _attributes(menus: list[dict]) -> dict[str, list[Choice]]:
+    """A menu that is already filtered offers only "Alle", which has no key, so it comes out missing."""
+    found: dict[str, list[Choice]] = {}
+    for menu in menus:
+        for item in menu.get("menuItems") or []:
+            parts, key = code_parts(item.get("url") or ""), item.get("key")
+            # The value's own link names the attribute; the menu's label could be anything.
+            name = next((n for n, values in parts.picks.items() if key in values), None) if parts and key else None
+            if name:
+                found.setdefault(name, []).append(Choice(key, item["localizedName"], item["count"]))
+    return {name: sorted(choices, key=lambda c: -c.count) for name, choices in found.items()}
 
 
 def parse_posted(text: str, now: datetime) -> tuple[datetime | None, bool]:

@@ -1,7 +1,8 @@
-"""Delivers queued notifications. Whatever fails stays queued for the next run."""
+"""Delivers queued notifications. Whatever fails stays queued; pipeline.py decides when to try again."""
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from ..models import Queued
 from ..storage import repo
@@ -14,9 +15,19 @@ MAX_CARDS = 8  # more regular matches than this ...
 NEWEST = 5     # ... and only the newest few get a card, the rest one summary
 
 
-async def flush(db: Database, notifier: Notifier) -> int:
-    """Send everything queued. Returns the number of ads delivered."""
-    rows = await repo.queued(db)
+@dataclass(frozen=True)
+class Flushed:
+    sent: int                       # ads delivered
+    outage: SendError | None = None  # no connection: the rest was not tried
+
+
+async def flush(db: Database, notifier: Notifier, *, resend: bool = False) -> Flushed:
+    """Send everything queued.
+
+    `resend=True` leaves out messages Telegram has already rejected: their few attempts
+    stay spread over the runs instead of being used up within minutes.
+    """
+    rows = [q for q in await repo.queued(db) if not (resend and q.attempts)]
     regular = [q for q in rows if q.kind == "match" and q.batch == "regular"]
     summary: list[Queued] = []
     if len(regular) > MAX_CARDS:
@@ -28,11 +39,11 @@ async def flush(db: Database, notifier: Notifier) -> int:
     for q in rows:
         if q.id in skip:
             continue
-        ok = await _deliver(db, [q], lambda q=q: (
+        error = await _deliver(db, [q], lambda q=q: (
             notifier.send_card(q.search_name or "", q.ad) if q.ad else notifier.send_text(q.text or "")))
-        if ok is None:
-            return sent
-        sent += bool(ok and q.ad)
+        if error and not error.counts:
+            return Flushed(sent, error)
+        sent += bool(not error and q.ad)
     if summary:
         async def send_summary() -> int:
             msg = 0
@@ -40,19 +51,22 @@ async def flush(db: Database, notifier: Notifier) -> int:
                                      f"{len(summary)} more matches (the rules may be too loose)"):
                 msg = await notifier.send_text(text)
             return msg
-        if await _deliver(db, summary, send_summary):
+        error = await _deliver(db, summary, send_summary)
+        if error and not error.counts:
+            return Flushed(sent, error)
+        if not error:
             sent += len(summary)
-    return sent
+    return Flushed(sent)
 
 
-async def _deliver(db: Database, items: list[Queued], send) -> bool | None:
-    """True = sent, False = rejected, None = no connection, so stop trying."""
+async def _deliver(db: Database, items: list[Queued], send) -> SendError | None:
+    """None = sent. An error that does not count means no connection, so stop trying."""
     ids = [q.id for q in items]
     try:
         msg_id = await send()
     except SendError as e:
         log.warning("send_failed", extra={"notifications": ids, "error": str(e)})
         await repo.mark_send_error(db, ids, str(e), counts=e.counts)
-        return False if e.counts else None
+        return e
     await repo.mark_sent(db, ids, msg_id)
-    return True
+    return None

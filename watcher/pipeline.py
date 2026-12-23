@@ -3,22 +3,35 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from collections.abc import Callable
 from contextvars import ContextVar
+from datetime import datetime, timedelta
 
 from . import health
+from .collector.check import Checked, check
 from .collector.collect import Blocked, collect, store
 from .collector.fetch import FetchError, HttpFetcher, Pacer
+from .collector.links import LinkError, Query
 from .collector.preview import Preview, preview
-from .config import Settings
+from .config import BERLIN, Settings
 from .models import AdSummary, RunStats, Search
-from .notify.base import Notifier
+from .notify.base import Notifier, SendError
 from .notify.sender import flush
 from .storage import repo
 from .storage.db import Database
 
 log = logging.getLogger(__name__)
 run_id_var: ContextVar[int | None] = ContextVar("run_id", default=None)
+RESEND_SECONDS = (30, 60, 120, 300, 600)  # after an outage; the last one repeats
+MAX_SLEEP = 30  # re-check the wall clock often, so a resend is not late after the PC slept
+
+
+def resend_wait(failures: int, error: SendError) -> float:
+    """Seconds until the next try, after this many failures before this one."""
+    if error.retry_after is not None:
+        return error.retry_after + random.uniform(0, 1)
+    return RESEND_SECONDS[min(failures, len(RESEND_SECONDS) - 1)] * random.uniform(0.9, 1.1)
 
 
 class _Rollback(Exception):
@@ -35,16 +48,23 @@ class Watcher:
         self._collecting = asyncio.Lock()
         self._sending = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
+        self._outages = 0  # failed tries in a row
+        self._resend_at: datetime | None = None  # set while undelivered messages wait for a connection
+        self._resender: asyncio.Task | None = None
 
     # ---- used by the bot
 
     async def run_now(self) -> bool:
         if self._collecting.locked():
             return False
-        task = asyncio.create_task(self.guarded("run", self.run))
+        self._spawn("run", self.run)
+        return True
+
+    def _spawn(self, name: str, job) -> asyncio.Task:
+        task = asyncio.create_task(self.guarded(name, job))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return True
+        return task
 
     async def set_paused(self, paused: bool) -> None:
         if paused:
@@ -56,6 +76,15 @@ class Watcher:
     async def preview(self, text: str) -> Preview:
         async with self._fetcher() as f:
             return await preview(f, text)
+
+    async def check(self, query: Query) -> Checked:
+        """One page for the search builder. After a block it waits like the runs do."""
+        until = repo.parse_ts(await repo.kv_get(self.db, "backoff_until"))
+        if until and until > repo.now_utc():
+            raise LinkError(f"Kleinanzeigen blocked the watcher, so it asks for nothing until "
+                            f"{until.astimezone(BERLIN):%d.%m. %H:%M}.")
+        async with self._fetcher() as f:
+            return await check(f, query)
 
     # ---- running
 
@@ -91,11 +120,31 @@ class Watcher:
                 await conn.execute("UPDATE runs SET notified=? WHERE id=?", (stats.notified, stats.run_id))
         return stats
 
-    async def send_queued(self) -> int:
+    async def send_queued(self, *, resend: bool = False) -> int:
+        """Send what is queued. If the connection fails, keep trying in the background."""
         if self.notifier is None:
             return 0
         async with self._sending:
-            return await flush(self.db, self.notifier)
+            done = await flush(self.db, self.notifier, resend=resend)
+            if done.outage is None:
+                self._outages, self._resend_at = 0, None
+            else:
+                self._resend_at = repo.now_utc() + timedelta(seconds=resend_wait(self._outages, done.outage))
+                self._outages += 1
+        if self._resend_at and (self._resender is None or self._resender.done()):
+            self._resender = self._spawn("Resend", self._resend)
+        return done.sent
+
+    async def _resend(self) -> None:
+        """Only sends, never asks the site for anything. A run that gets through ends it."""
+        while self._resend_at:
+            wait = (self._resend_at - repo.now_utc()).total_seconds()
+            if wait > 0:
+                await asyncio.sleep(min(wait, MAX_SLEEP))
+            elif await repo.kv_get(self.db, "paused"):
+                self._resend_at = None  # /resume starts a run, which sends the queue
+            else:
+                await self.send_queued(resend=True)
 
     async def _collect_all(self) -> RunStats:
         s = RunStats(await repo.start_run(self.db))

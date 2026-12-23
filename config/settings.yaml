@@ -10,6 +10,9 @@ collector:
   run_timeout_seconds: 300
 
 search_defaults:            # used when a search is added
+  place_id: 945             # where the search builder starts; numbers are in watcher/collector/towns_nrw.json
+  place_name: Köln
+  radius_km: 10
   initial_lookback: 25      # ads checked on a search's first run (10-50)
   allow_vb_without_price: true
   allow_free: true

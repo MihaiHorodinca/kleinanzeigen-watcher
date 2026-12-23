@@ -1,4 +1,4 @@
-"""Adding, listing and editing searches in the chat."""
+"""Adding, listing and editing searches in the chat. builder.py has the part that builds filters with buttons."""
 from __future__ import annotations
 
 import re
@@ -18,6 +18,7 @@ from .cards import clip, date_text, range_text
 if TYPE_CHECKING:
     from ..collector.preview import Preview
     from .bot import TelegramBot
+    from .builder import Draft
 
 NAME_LIMIT = 40
 WORDS_LIMIT = 800  # characters for a whole list, so a search card always fits in one message
@@ -82,7 +83,7 @@ def parse_radius(text: str) -> int | None:
 
 # ---------------------------------------------------------------- the dialogs
 
-def _rows(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
+def rows(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton(t, callback_data=d) for t, d in row] for row in rows])
 
 
@@ -91,7 +92,9 @@ class SearchDialogs:
 
     def __init__(self, bot: TelegramBot):
         self.bot = bot
-        self.pending: Adding | Editing | None = None
+        self.pending: Adding | Editing | Draft | None = None
+        from .builder import SearchBuilder  # builder.py uses the helpers above
+        self.builder = SearchBuilder(self)
 
     @property
     def db(self):
@@ -111,6 +114,17 @@ class SearchDialogs:
             await self._typed_add(step, text)
         elif isinstance(step, Editing):
             await self._typed_edit(step, text)
+        elif step is not None:
+            await self.builder.on_text(step, text)
+        else:
+            await self.start(text)
+
+    async def start(self, text: str) -> None:
+        """A link, or a new search typed as text."""
+        if extract_url(text):
+            await self.start_add(text)
+        elif self.bot.check:
+            await self.builder.start(text)
         else:
             await self.bot.send_text("Share a Kleinanzeigen search link to add it, or see /help.")
 
@@ -118,7 +132,10 @@ class SearchDialogs:
         """Returns the toast to answer the tap with."""
         if m := re.fullmatch(r"add:(save|cancel|b(\d+))", data):
             return await self._add_button(query, m[1], int(m[2] or 0))
-        if isinstance(self.pending, Editing):
+        if m := re.fullmatch(r"f:(\d+):([a-z]+)(?::(\d+))?(?::(\d+))?", data):
+            return await self.builder.on_button(query, int(m[1]), m[2], int(m[3] or 0), int(m[4] or 0))
+        # Leaving an edit for something else ends it, so it can't overwrite a later change.
+        if isinstance(self.pending, Editing) or getattr(self.pending, "search", None):
             self.pending = None
         if m := re.fullmatch(r"list:(active|archived)", data):
             await self.bot.edit(query, *await self._list_view(archived=m[1] == "archived"))
@@ -184,6 +201,10 @@ class SearchDialogs:
             await self.bot.edit(query, "That name was taken in the meantime. Send another name.")
             return None
         self.pending = None
+        return await self.announce(query, search)
+
+    async def announce(self, query: CallbackQuery, search: Search) -> str:
+        """Starts a new search's first run and says so."""
         if await self.bot.is_paused():
             first_run = "The watcher is paused, so its first run waits for /resume."
         elif await self.bot.controls.run_now():
@@ -191,7 +212,7 @@ class SearchDialogs:
         else:
             first_run = "A run is already going; this search is checked in the next one."
         await self.bot.edit(query, f"✅ Saved <b>{escape(search.name)}</b>. {first_run}",
-                            _rows([("Open", f"s:{search.id}:open")]))
+                            rows([("Open", f"s:{search.id}:open")]))
         return "Saved"
 
     async def _valid_name(self, text: str, current: str | None = None) -> str:
@@ -214,13 +235,14 @@ class SearchDialogs:
         states = (SearchState.ARCHIVED,) if archived else (SearchState.ACTIVE, SearchState.PAUSED)
         searches = await repo.list_searches(self.db, *states)
         if not searches:
-            return ("No archived searches." if archived else "No searches yet. Share a Kleinanzeigen search link."), None
+            hint = "No searches yet. Send me what you are looking for, like: kommode bis 50"
+            return "No archived searches." if archived else hint, None
         lines = ["<b>Archived searches</b>" if archived else "<b>Searches</b>"]
         for s in searches:
             lines.append(f"{ICONS[s.state]} {escape(s.name)} · {s.state} · {await self._new_this_week(s)} new in 7 days")
-        return "\n".join(lines), _rows(*([(f"Open {s.name}", f"s:{s.id}:open")] for s in searches))
+        return "\n".join(lines), rows(*([(f"Open {s.name}", f"s:{s.id}:open")] for s in searches))
 
-    async def _card_view(self, s: Search) -> tuple[str, InlineKeyboardMarkup]:
+    async def card_view(self, s: Search) -> tuple[str, InlineKeyboardMarkup]:
         def words(items: tuple[str, ...]) -> str:
             return escape(", ".join(items)) or "none"
 
@@ -243,10 +265,11 @@ class SearchDialogs:
             return text, f"s:{s.id}:{action}"
 
         if s.state is SearchState.ARCHIVED:
-            return html, _rows([b("♻️ Restore", "restore")], [("« List", "list:archived")])
+            return html, rows([b("♻️ Restore", "restore")], [("« List", "list:archived")])
         paused = s.state is SearchState.PAUSED
         # Toggles carry the value they set, so a double tap can't flip them back.
-        return html, _rows(
+        return html, rows(
+            [b("Filters", "filters")],
             [b("Price", "price"), b("Radius", "radius")],
             [b("Block words", "block"), b("Required words", "required")],
             [b(f"VB: {_on(s.allow_vb_without_price)}", f"vb:{int(not s.allow_vb_without_price)}"),
@@ -272,10 +295,12 @@ class SearchDialogs:
                     self.pending = Editing(s.id, action)
                     await self.bot.edit(query, *_prompt_view(s, action))
                     return None
+                case "filters" if self.bot.check:
+                    return await self.builder.open(query, s)
                 case "archive":
                     await self.bot.edit(
                         query, f"Archive <b>{escape(s.name)}</b>? Its ads and history are kept, and you can restore it.",
-                        _rows([("🗄 Archive", f"s:{s.id}:archiveyes"), ("« Back", f"s:{s.id}:open")]))
+                        rows([("🗄 Archive", f"s:{s.id}:archiveyes"), ("« Back", f"s:{s.id}:open")]))
                     return None
                 case "archiveyes":
                     await repo.set_state(self.db, s.id, SearchState.ARCHIVED)
@@ -289,10 +314,10 @@ class SearchDialogs:
                     toast = "Restored"
                 case "vb" | "free" | "snippet":
                     field = {"vb": "allow_vb_without_price", "free": "allow_free", "snippet": "block_in_snippet"}[action]
-                    await self._apply(s, **{field: bool(value)})
+                    await self.apply(s, **{field: bool(value)})
                     toast = "Saved"
                 case "setbatch" if value in BATCHES:
-                    await self._apply(s, initial_lookback=value)
+                    await self.apply(s, initial_lookback=value)
                     toast = "Saved"
                 case "setradius" if value in (0, *RADII):
                     try:
@@ -304,7 +329,7 @@ class SearchDialogs:
                         toast = "Saved"
                 case _:
                     toast = OUTDATED
-        await self.bot.edit(query, *await self._card_view(await repo.get_search(self.db, s.id)))
+        await self.bot.edit(query, *await self.card_view(await repo.get_search(self.db, s.id)))
         return toast
 
     async def _typed_edit(self, step: Editing, text: str) -> None:
@@ -314,29 +339,29 @@ class SearchDialogs:
             match step.field:
                 case "price":
                     low, high = parse_price(text)
-                    await self._apply(s, min_price_eur=low, max_price_eur=high)
+                    await self.apply(s, min_price_eur=low, max_price_eur=high)
                     note = "Saved. The new price applies only to ads found from now on."
                 case "radius":
                     warnings = await self._set_radius(s, parse_radius(text))
                     note = "\n".join(["Saved.", *(f"⚠️ {escape(w)}" for w in warnings)])
                 case "block":
-                    await self._apply(s, block_words=parse_words(text))
+                    await self.apply(s, block_words=parse_words(text))
                 case "required":
-                    await self._apply(s, required_words=parse_words(text))
+                    await self.apply(s, required_words=parse_words(text))
                 case "batch":
-                    await self._apply(s, initial_lookback=parse_int(text, 10, 50))
+                    await self.apply(s, initial_lookback=parse_int(text, 10, 50))
                 case "rename":
-                    await self._apply(s, name=await self._valid_name(text, s.name))
+                    await self.apply(s, name=await self._valid_name(text, s.name))
                 case "link":
                     note = await self._replace_link(s, text)
         except ValueError as e:  # LinkError too; the step stays open for another try
             await self.bot.send_text(f"{escape(str(e))}\nTry again, or /cancel.")
             return
         self.pending = None
-        html, keyboard = await self._card_view(await repo.get_search(self.db, s.id))
+        html, keyboard = await self.card_view(await repo.get_search(self.db, s.id))
         await self.bot.send_text(f"✅ {note}\n\n{html}", keyboard)
 
-    async def _apply(self, s: Search, changed_by: str = "edit", *, rebaseline: bool = False, **changes) -> None:
+    async def apply(self, s: Search, changed_by: str = "edit", *, rebaseline: bool = False, **changes) -> None:
         """One version for the whole change, none when nothing differs."""
         if any(getattr(s, k) != v for k, v in changes.items()):
             await repo.update_criteria(self.db, s.id, changed_by, rebaseline=rebaseline, **changes)
@@ -347,7 +372,7 @@ class SearchDialogs:
         if link == s.link:
             return []
         p = await self.bot.preview(link)
-        await self._apply(s, rebaseline=True, link=p.link, filter_summary=p.filter_summary)
+        await self.apply(s, rebaseline=True, link=p.link, filter_summary=p.filter_summary)
         return p.warnings
 
     async def _replace_link(self, s: Search, text: str) -> str:
@@ -356,9 +381,9 @@ class SearchDialogs:
         if (p.min_price, p.max_price) != (None, None):
             price = {"min_price_eur": p.min_price, "max_price_eur": p.max_price}
         if p.link == s.link:
-            await self._apply(s, "replace_link", **price)
+            await self.apply(s, "replace_link", **price)
             return "That is the link this search already uses." + (" Its price limits are set." if price else "")
-        await self._apply(s, "replace_link", rebaseline=True, link=p.link, source_link=p.source_link,
+        await self.apply(s, "replace_link", rebaseline=True, link=p.link, source_link=p.source_link,
                           filter_summary=p.filter_summary, **price)
         kept = "Price limits come from the new link." if price else "Your price limits are unchanged."
         return "\n".join([f"Link replaced. {kept} Only ads posted from now on are sent.", *_preview_lines(p)])
@@ -370,11 +395,14 @@ def _on(value: bool) -> str:
     return "on" if value else "off"
 
 
+def count_text(n: int | None) -> str:
+    return "unknown" if n is None else f"{n:,}".replace(",", ".")
+
+
 def _preview_lines(p: Preview) -> list[str]:
-    total = "unknown" if p.total is None else f"{p.total:,}".replace(",", ".")
     return [
         f"Filters: {escape(clip(p.filter_summary, 500)) or 'none'}",
-        f"Results: {total}",
+        f"Results: {count_text(p.total)}",
         *(f"• {escape(clip(t, 120))}" for t in p.sample_titles[:3]),
         *(f"⚠️ {escape(clip(w, 300))}" for w in p.warnings),
     ]
@@ -384,21 +412,21 @@ def _add_view(step: Adding) -> tuple[str, InlineKeyboardMarkup]:
     html = (f"<b>{escape(step.name)}</b>\nStarter batch: the newest <b>{step.batch}</b> ads are checked first. "
             "Pick a size, or type a number from 10 to 50.")
     sizes = [(f"✅ {n}" if n == step.batch else str(n), f"add:b{n}") for n in BATCHES]
-    return html, _rows(sizes, [("Save", "add:save"), ("Cancel", "add:cancel")])
+    return html, rows(sizes, [("Save", "add:save"), ("Cancel", "add:cancel")])
 
 
 def _prompt_view(s: Search, field: str) -> tuple[str, InlineKeyboardMarkup]:
     def words(items: tuple[str, ...]) -> str:
         return f"Now: {escape(', '.join(items)) or 'none'}\nSend the whole list, separated by commas, or - to clear it."
 
-    rows: list[list[tuple[str, str]]] = []
+    choices: list[list[tuple[str, str]]] = []
     match field:
         case "price":
             text = (f"Price now: {range_text(s.min_price_eur, s.max_price_eur)}\nSend 20-100, -100, 20- or off. "
                     "This applies only to ads found from now on.")
         case "radius":
             text = "Pick a radius in km, or type one from 1 to 200, or off. Only ads posted from now on are sent."
-            rows = [[(str(n), f"s:{s.id}:setradius:{n}") for n in RADII], [("Off", f"s:{s.id}:setradius:0")]]
+            choices = [[(str(n), f"s:{s.id}:setradius:{n}") for n in RADII], [("Off", f"s:{s.id}:setradius:0")]]
         case "block":
             text = "Ads with one of these words are rejected.\n" + words(s.block_words)
         case "required":
@@ -407,11 +435,11 @@ def _prompt_view(s: Search, field: str) -> tuple[str, InlineKeyboardMarkup]:
             text = f"Starter batch now: {s.initial_lookback}. Pick a size, or type a number from 10 to 50."
             if s.first_run_done:
                 text += "\nThis search already had its first run, so this no longer changes anything."
-            rows = [[(str(n), f"s:{s.id}:setbatch:{n}") for n in BATCHES]]
+            choices = [[(str(n), f"s:{s.id}:setbatch:{n}") for n in BATCHES]]
         case "rename":
             text = f"Send the new name (up to {NAME_LIMIT} characters)."
         case "link":
             text = "Share the new search link. The search keeps its history."
         case _:
             raise ValueError(field)
-    return f"<b>{escape(s.name)}</b>\n{text}", _rows(*rows, [("« Back", f"s:{s.id}:open")])
+    return f"<b>{escape(s.name)}</b>\n{text}", rows(*choices, [("« Back", f"s:{s.id}:open")])

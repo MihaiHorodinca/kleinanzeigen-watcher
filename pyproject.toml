@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kleinanzeigen-watcher"
-version = "1.0.0"
+version = "1.1.0"
 description = "Watches Kleinanzeigen searches and sends matches to a private Telegram chat"
 requires-python = ">=3.12"
 dependencies = [
@@ -26,6 +26,7 @@ include = ["watcher*"]
 
 [tool.setuptools.package-data]
 "watcher.storage" = ["migrations/*.sql"]
+"watcher.collector" = ["towns_nrw.json"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

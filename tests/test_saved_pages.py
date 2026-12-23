@@ -6,10 +6,11 @@ import pytest
 
 from tests.test_parse import FIXTURES, NOW, berlin, card, html, page
 from tests.test_service import SITE as BASE, fetcher, redirect
-from watcher.collector.links import LinkError, page_url, parse_link
-from watcher.collector.parse import parse_page
+from watcher.collector.check import check, differences
+from watcher.collector.links import COLOUR, CONDITION, MATERIAL, LinkError, page_url, parse_link, read_link
+from watcher.collector.parse import parse_filters, parse_page
 from watcher.collector.preview import preview
-from watcher.models import AdSummary, ParsedPage, PriceType
+from watcher.models import AdSummary, Choice, FetchResult, PageFilters, ParsedPage, PriceType
 
 B = "https://www.kleinanzeigen.de"
 SITE = f"{B}/s-anzeige/"
@@ -168,3 +169,51 @@ async def test_preview_on_saved_pages(fixtures):
                     f"{BASE}/m-suche-verwenden.html?id=1", f"{BASE}/s-koeln/nichts/k0l945r10"):
             with pytest.raises(LinkError):
                 await preview(f, bad)
+
+
+# ---------------------------------------------------------------- the search builder
+
+def filters(name: str) -> PageFilters:
+    return parse_filters(html(name))
+
+
+def test_offers_on_the_plain_page():
+    f = filters("kommode_plain")
+    assert [(c.key, c.name, c.count) for c in f.categories[:3]] == [
+        ("80", "Haus & Garten", 1667), ("88", "Haus & Garten › Wohnzimmer", 1137), ("17", "Familie, Kind & Baby", 676)]
+    assert Choice("185", "Freizeit, Hobby & Nachbarschaft", 77) in f.categories  # the page itself has only its number
+    assert {name: choices[0] for name, choices in f.attributes.items()} == {
+        COLOUR: Choice("weiß", "Weiß", 793), MATERIAL: Choice("wood", "Holz", 772), CONDITION: Choice("like_new", "Sehr Gut", 942)}
+    assert (f.words, f.category, f.place, f.radius, f.picks) == ("kommode", None, 945, 10, {})
+    assert "Dekoration" in f.category_names[246]
+
+
+def test_a_filtered_menu_offers_nothing():
+    f = filters("kommode_material")
+    assert MATERIAL not in f.attributes and f.attributes[COLOUR] and f.picks == {MATERIAL: {"wood"}}
+
+
+@pytest.mark.parametrize("name, link, wrong", [
+    ("kommode_plain", "/s-koeln/kommode/k0l945r10", []),
+    ("kommode_plain", "/s-koeln/kommode-ikea/k0c80l1561r20", ["the search words", "the category", "the place", "the radius"]),
+    ("kommode_stacked", "/s-koeln/anbieter:privat/versand:nein/kommode/"
+                        "k0c81l945r12+global.farbe:wei%C3%9F+global.material:wood+global.zustand:like_new", []),
+    ("kommode_stacked", "/s-koeln/paketdienst:dhl/kommode/k0c81l945r12+global.farbe:wei%C3%9F,rot+global.zustand:like_new",
+     ["colour", "material", "paketdienst:dhl"]),
+    ("kommode_dropped_filter", "/s-koeln/kommode/k0c80l945r10+tv_video.art_s:fernseher", ["tv_video.art_s:fernseher"]),
+    ("kommode_bad_value", "/s-koeln/kommode/k0c80l945r10+global.material:quatsch", []),
+])
+def test_differences_between_asked_and_applied(name, link, wrong):
+    assert differences(read_link("https://www.kleinanzeigen.de" + link), filters(name)) == wrong
+
+
+@pytest.mark.parametrize("name, link", [
+    ("kommode_bad_value", "/s-koeln/kommode/k0c80l945r10+global.material:quatsch"),
+    ("kommode_empty", "/s-koeln/kommodexqzwvutplk/k0l945r10"),
+])
+async def test_builder_accepts_no_results(name, link):
+    class Fetcher:
+        async def get(self, url):
+            return FetchResult(200, html(name), url)
+    page = await check(Fetcher(), read_link("https://www.kleinanzeigen.de" + link))
+    assert (page.total, page.sample_titles) == (0, [])

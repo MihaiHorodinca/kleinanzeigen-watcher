@@ -10,6 +10,7 @@ from watcher.collector.fetch import FetchError
 from watcher.config import BERLIN
 from watcher.models import PriceType, SearchState
 from watcher.notify.base import SendError
+from watcher.pipeline import resend_wait
 from watcher.storage import repo
 
 
@@ -297,3 +298,87 @@ def test_date_only_ads_on_the_cutoff_day_count_as_new():
     a = replace(ad(1), posted_at=midnight, posted_date_only=True)
     assert not is_old(a, cutoff)
     assert is_old(replace(a, posted_at=midnight - timedelta(days=1)), cutoff)
+
+
+# ---------------------------------------------------------------- resending after an outage
+
+async def until(condition):
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+@pytest.fixture
+def fast_resend(monkeypatch):
+    monkeypatch.setattr("watcher.pipeline.RESEND_SECONDS", (0.01, 0.03))
+
+
+async def test_a_cut_connection_is_retried_without_a_new_run(db, site, watcher, notifier, fast_resend):
+    await add(db)
+    site.pages["kommode"] = [[ad(2), ad(1)]]
+    send_card = notifier.send_card
+
+    async def cut_after_first(name, a):
+        msg = await send_card(name, a)
+        notifier.fail = SendError("offline", counts=False)
+        return msg
+    notifier.send_card = cut_after_first
+    assert (await watcher.run()).notified == 1
+    requests = len(site.requests)
+    await until(lambda: notifier.attempts >= 6)  # header, card, then only failures
+    assert notifier.cards == ["2"] and (await statuses(db))["1"] == "notify_queued"
+    assert await db.scalar("SELECT MAX(attempts) FROM notifications") == 0
+
+    notifier.send_card, notifier.fail = send_card, None
+    await until(lambda: watcher._resender.done())
+    assert notifier.cards == ["2", "1"] and len(notifier.texts) == 1
+    assert (await statuses(db))["1"] == "notified" and await repo.queued(db) == []
+    assert len(site.requests) == requests and await db.scalar("SELECT COUNT(*) FROM runs") == 1
+    attempts = notifier.attempts
+    await asyncio.sleep(0.1)
+    assert notifier.attempts == attempts
+
+
+async def test_resend_stops_during_a_pause_and_resume_sends(db, site, watcher, notifier, fast_resend):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    notifier.fail = SendError("offline", counts=False)
+    await watcher.run()
+    await watcher.set_paused(True)
+    notifier.fail = None
+    await until(lambda: watcher._resender.done())
+    assert notifier.cards == [] and len(await repo.queued(db)) == 2
+    await watcher.set_paused(False)
+    await watcher.run()
+    assert notifier.cards == ["1"]
+
+
+async def test_resend_does_not_use_up_a_rejected_messages_attempts(db, site, watcher, notifier, fast_resend):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    notifier.fail = SendError("bad", counts=True)
+    await watcher.run()
+    assert watcher._resender is None  # a rejection is no outage
+    async with db.tx() as conn:
+        await repo.queue_header(conn, "later", 1, None, repo.now_utc())
+    await watcher.send_queued(resend=True)
+    assert [r["attempts"] for r in await db.all("SELECT attempts FROM notifications ORDER BY id")] == [1, 1, 1]
+
+
+async def test_a_run_that_gets_through_resets_the_waiting_time(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    notifier.fail = SendError("offline", counts=False)
+    for _ in range(3):
+        await watcher.run()
+    assert (watcher._resend_at - repo.now_utc()).total_seconds() > 100
+    notifier.fail = None
+    await watcher.run()
+    assert (watcher._outages, watcher._resend_at) == (0, None) and notifier.cards == ["1"]
+
+
+def test_resend_waiting_times():
+    offline = SendError("x", counts=False)
+    for failures, seconds in enumerate((30, 60, 120, 300, 600, 600, 600)):
+        assert seconds * 0.9 <= resend_wait(failures, offline) <= seconds * 1.1
+    assert 45 <= resend_wait(3, SendError("x", counts=False, retry_after=45)) <= 46

@@ -53,7 +53,7 @@ Hand-made pages are `tests/fixtures/synthetic_*.html`.
 - The "Gesuch" badge. The filter list counted 6 wanted ads for this search, but none was on the page.
 - What a block page or consent wall looks like. The parser looks for common wordings.
 - How a card without a picture looks, and how category filters appear among the chips.
-- **Android app:** the owner found no way to share a search link from the app (2026-12-23). Links from a browser are used instead, on the phone or a computer. An easier way to add searches is left for after V1.
+- **Android app:** the owner found no way to share a search link from the app (2026-12-23). Links from a browser are used instead, on the phone or a computer. Since V1.1 the bot can build a search from text and buttons.
 
 ## Rules of the site
 

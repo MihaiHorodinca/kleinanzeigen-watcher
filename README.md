@@ -14,13 +14,14 @@ Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed 
 1. Install Docker ([deployment.md](docs/deployment.md)).
 2. Copy `.env.example` to `.env` and fill in the bot token and your chat ID.
 3. Run `docker compose up -d --build`.
-4. In Telegram, send the bot `/test`, then share a Kleinanzeigen search link with it.
+4. In Telegram, send the bot `/test`, then what you are looking for, for example `kommode bis 50`.
 
 ## Using the bot
 
 | Command | What it does |
 | --- | --- |
-| Share a link, or `/add <link>` | Add a search |
+| Send `kommode bis 50 20 km`, or `/add` with it | Build a search with buttons |
+| Share a link, or `/add <link>` | Add a search from a link |
 | `/searches` | List and edit searches; `/searches archived` shows archived ones |
 | `/status` | Last run and today's numbers |
 | `/pause`, `/resume` | Stop and restart all checking and sending |
@@ -30,7 +31,9 @@ Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed 
 | `/test` | Send a sample card |
 | `/cancel` | Leave a half-finished dialog |
 
-Build the search on kleinanzeigen.de with its own filters, then share the address of the results page. Links to saved searches do not work, because they need a login.
+**With buttons:** `bis <number>` (maximum price) and `<number> km` at the end are optional; everything before them is a search word. The bot shows the results and buttons for category, place, radius, price, material, colour and condition. Save starts the first run. Places are the towns of Nordrhein-Westfalen; the starting place and radius are in `config/settings.yaml` under `search_defaults`. **Filters** on a saved search opens the same buttons for it. Kleinanzeigen drops filters it does not accept without saying so, so the bot checks each results page and refuses to save anything the page does not confirm.
+
+**With a link**, for everything else: build the search on kleinanzeigen.de with its own filters, then share the address of the results page. Links to saved searches do not work, because they need a login.
 
 ## How ads are judged
 
@@ -39,6 +42,7 @@ Build the search on kleinanzeigen.de with its own filters, then share the addres
 - A new search sends its newest ads (10–50) once as a starter batch. After that, only ads posted later are sent. The same applies after you change the link or radius, or restore a search.
 - Every search judges every ad it finds, but you get at most one card per ad.
 - More than 8 matches at once become 5 cards and one summary.
+- If Telegram cannot be reached, messages are sent again after 30 seconds, 1, 2, 5 and then every 10 minutes, without asking Kleinanzeigen for anything.
 
 Global settings are in `config/settings.yaml`. Restart after a change: `docker compose restart`.
 
@@ -64,6 +68,7 @@ Tests are offline. `python -m watcher --help` lists the command-line tools; `col
 | --- | --- |
 | Everything about the site's HTML | `watcher/collector/parse.py` |
 | Links | `watcher/collector/links.py` |
+| Search builder: page check, buttons | `watcher/collector/check.py`, `watcher/notify/builder.py` |
 | One search, one run | `watcher/collector/collect.py` |
 | Whole run, pause and backoff | `watcher/pipeline.py` |
 | Rules | `watcher/rules.py` |

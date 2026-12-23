@@ -55,6 +55,9 @@ class Collector(_Strict):
 
 
 class SearchDefaults(_Strict):
+    place_id: int = Field(945, ge=1)
+    place_name: str = Field("Köln", min_length=1)
+    radius_km: int = Field(10, ge=1, le=200)
     initial_lookback: int = Field(25, ge=10, le=50)
     allow_vb_without_price: bool = True
     allow_free: bool = True

@@ -39,7 +39,7 @@ async def serve() -> None:
         await repo.close_stale_runs(db)
         watcher = Watcher(db, settings)
         bot = TelegramBot(token, secrets.chat_id, db, settings, watcher.preview)
-        bot.controls, watcher.notifier = watcher, bot
+        bot.controls, bot.check, watcher.notifier = watcher, watcher.check, bot
 
         async def maintain() -> None:
             target = await backup.backup(db, paths.data, paths.backups)

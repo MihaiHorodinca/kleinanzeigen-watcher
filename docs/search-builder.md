@@ -1,6 +1,6 @@
 # Feature: build a search inside the Telegram bot
 
-Status: defined 2026-12-23, not built. Written so that someone without the earlier discussion can build it. Read `CLAUDE.md` first, then [link-filters.md](link-filters.md), which has the evidence for everything said here about links.
+Status: defined and built 2026-12-23. Written so that someone without the earlier discussion can build it. Read `CLAUDE.md` first, then [link-filters.md](link-filters.md), which has the evidence for everything said here about links.
 
 ## Goal
 
@@ -152,15 +152,24 @@ Build this second. Adding a search is useful without it.
 
 ## Done when
 
-- [ ] Every row of the message table is a test.
-- [ ] Built links match the examples in `link-filters.md`, including umlauts and several values, and `parse_link` leaves them unchanged.
-- [ ] The choices are read from `kommode_plain.html`; `kommode_material.html` shows the "only Alle" trap is handled.
-- [ ] Applied filters are read correctly from `kommode_stacked.html`. `kommode_dropped_filter.html` (asked for `tv_video.art_s:fernseher`, not applied) is reported as a difference.
-- [ ] `kommode_bad_value.html` and `kommode_empty.html` are treated as "no results", not as a block.
-- [ ] A bot test goes from text to saved search, and one covers each of: outdated button, dropped values after a category change, name already taken, block during a load, backoff.
-- [ ] A test counts requests: ticking, price and Save cause none.
-- [ ] The link flow's tests still pass unchanged.
-- [ ] One live check, at most 6 requests: `kommode bis 50`, Material Holz and Eiche, category Haus & Garten.
-- [ ] Documentation updated as `CLAUDE.md` says.
+- [x] Every row of the message table is a test.
+- [x] Built links match the examples in `link-filters.md`, including umlauts and several values, and `parse_link` leaves them unchanged.
+- [x] The choices are read from `kommode_plain.html`; `kommode_material.html` shows the "only Alle" trap is handled.
+- [x] Applied filters are read correctly from `kommode_stacked.html`. `kommode_dropped_filter.html` (asked for `tv_video.art_s:fernseher`, not applied) is reported as a difference.
+- [x] `kommode_bad_value.html` and `kommode_empty.html` are treated as "no results", not as a block.
+- [x] A bot test goes from text to saved search, and one covers each of: outdated button, dropped values after a category change, name already taken, block during a load, backoff.
+- [x] A test counts requests: ticking, price and Save cause none.
+- [x] The link flow's tests still pass unchanged.
+- [x] One live check, at most 6 requests: `kommode bis 50`, Material Holz and Eiche, category Haus & Garten.
+- [x] Documentation updated as `CLAUDE.md` says.
+
+**Live check, 2026-12-23:** 3 requests. `kommode` in Haus & Garten gave 1,665 results, with Holz or Eiche 724 (675 + 49 on the menu). The page confirmed both values.
+
+**Decided while building:**
+
+- Removing the last tick reuses the page without ticks, so it needs no request.
+- When a saved search is opened, a value that has no results right now is kept, not dropped.
+- Parts of a link the builder does not know are checked too: seller, delivery and similar by the form's hidden fields, category attributes by the page's own address (`rel=canonical`). So a category attribute blocks a change to a category it does not belong to.
+- `<number> km` alone changes the radius at any step.
 
 Deploying restarts the live service. Ask the owner first, because the 72-hour unattended test would start again.

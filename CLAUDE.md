@@ -45,10 +45,11 @@ Run these in the project folder. In Git Bash, `docker` may need `export PATH="$P
 | Back up now | `docker compose exec -T watcher python -m watcher backup` |
 | Apply `config/settings.yaml` | `docker compose restart` |
 | Apply `.env` | `docker compose up -d --force-recreate` |
-| Deploy a code change | `docker compose up -d --build` |
+| Deploy a code change | `docker compose up -d --build`, right after merging: `config/` is mounted live, and older code stops at a setting it does not know |
 | Restore | See `docs/deployment.md`; the service must be stopped |
 
 - `search add` checks the link with one live request. The next scheduled run then sends a header and up to `--starter` cards (default 25). A price range in the link becomes the price rule; the flags override it.
+- In Telegram the owner can also send text like `kommode bis 50` and build the search with buttons. The CLI only takes links.
 - The CLI cannot edit, pause, archive or export a search, or start a run in the service. The owner does that in Telegram: `/searches`, `/pause`, `/export`, `/run`.
 - Do not run `collect` in the container while the service is up. The two do not share a lock or the pause between requests.
 - **`.venv\Scripts\python -m watcher ...` uses the development database `data/watcher.db`, not the live one**, which is in the Docker volume.
@@ -89,13 +90,15 @@ Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py
 | `watcher/collector/links.py` | Reads and rewrites search links; the link grammar is in `docs/link-filters.md` |
 | `watcher/collector/fetch.py` | HTTP, the 3–8 s gap, host check on every redirect |
 | `watcher/collector/preview.py` | Checks a link before it is saved |
+| `watcher/collector/check.py` | Loads a page for the search builder and compares what was applied with what was asked |
+| `watcher/collector/towns.py`, `towns_nrw.json` | Town names and numbers |
 | `watcher/rules.py` | Rules as pure functions; the first reject wins |
 | `watcher/storage/repo.py` | Every query; `db.py` has the connection and `db.tx()` |
 | `watcher/notify/base.py` | `Notifier`, the interface for another messenger |
-| `watcher/notify/bot.py`, `searches.py`, `cards.py` | Commands, dialogs, message texts |
+| `watcher/notify/bot.py`, `searches.py`, `builder.py`, `cards.py` | Commands, dialogs, search builder, message texts |
 | `watcher/main.py`, `__main__.py` | Service start and stop; CLI |
 
-Next version, V1.1, not built yet: the search builder (`docs/search-builder.md`) and a faster resend (spec, "V1.1"). Nothing else belongs in it. `watcher/collector/towns_nrw.json` is for the search builder and is not used yet.
+V1.1 (built 2026-12-23) added the search builder (`docs/search-builder.md`) and the faster resend (spec, "V1.1"). Next is V1.2, the taste scorer.
 
 Things that must stay true:
 
@@ -103,7 +106,8 @@ Things that must stay true:
 - An ad gets at most one card, enforced by `UNIQUE (ad_id, kind)` in `notifications`.
 - Changing a link or radius, or restoring a search, sets `baseline_before`, so old ads are not sent as new.
 - A page without ads and without the site's "no results" marker counts as a block, not as zero results.
-- Network errors do not use up a message's 3 attempts. It stays queued for the next run.
+- Network errors do not use up a message's 3 attempts. It stays queued, and `Watcher._resend` retries it (`RESEND_SECONDS`) without any request to the site. A resend leaves out messages Telegram has rejected before; those wait for the next run.
+- The search builder saves only what a loaded page confirmed (`check.differences`). `Draft.shown` always belongs to `Draft.query`.
 - `httpx` logging stays at WARNING, because Telegram request URLs contain the token.
 
 ## Commits and the public copy

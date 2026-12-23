@@ -443,7 +443,7 @@ Build in four milestones, each ending with something runnable. Do not start a mi
 
 ## V1.1 — Search builder and faster resend
 
-V1.1 has exactly these two parts (decided 2026-12-23). The taste scorer moved to V1.2.
+**Built 2026-12-23.** V1.1 has exactly these two parts (decided 2026-12-23). The taste scorer moved to V1.2.
 
 **Search builder.** Add and edit searches with buttons in the bot. Defined in [docs/search-builder.md](docs/search-builder.md), with its own "Done when" list.
 

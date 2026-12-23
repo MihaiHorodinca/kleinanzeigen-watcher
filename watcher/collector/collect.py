@@ -32,6 +32,10 @@ class Collected:
 
 
 async def fetch_page(fetcher: Fetcher, url: str) -> ParsedPage:
+    return (await fetch_page_and_html(fetcher, url))[0]
+
+
+async def fetch_page_and_html(fetcher: Fetcher, url: str) -> tuple[ParsedPage, str]:
     r = await fetcher.get(url)
     if r.status in (403, 429):
         raise Blocked(f"HTTP {r.status}")
@@ -43,7 +47,7 @@ async def fetch_page(fetcher: Fetcher, url: str) -> ParsedPage:
     # The site labels a genuine zero-result page. Nothing at all means a block page or new markup.
     if not page.cards and not page.parse_errors and not page.is_empty:
         raise Blocked("page without any ads")
-    return page
+    return page, r.html
 
 
 def is_old(ad: AdSummary, cutoff: datetime | None) -> bool:

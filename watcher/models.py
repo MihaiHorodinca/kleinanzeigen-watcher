@@ -58,6 +58,29 @@ class ParsedPage:
 
 
 @dataclass(frozen=True, slots=True)
+class Choice:
+    """One value a results page offers for a filter."""
+    key: str  # what goes into the link: a category number or an attribute value
+    name: str
+    count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class PageFilters:
+    """What a results page offers and what it says it applied. Attribute names are the link's."""
+    categories: list[Choice] = field(default_factory=list)  # most results first
+    attributes: dict[str, list[Choice]] = field(default_factory=dict)
+    category_names: dict[int, str] = field(default_factory=dict)  # every category the site has
+    words: str = ""
+    category: int | None = None
+    place: int | None = None
+    radius: int | None = None
+    picks: dict[str, frozenset[str]] = field(default_factory=dict)
+    flags: frozenset[str] = frozenset()  # link filters in effect, e.g. "anbieter"
+    link: str = ""  # the page's own address for these results
+
+
+@dataclass(frozen=True, slots=True)
 class FetchResult:
     status: int
     html: str

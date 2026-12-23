@@ -43,6 +43,7 @@ Checked on 2026-12-23 with the four saved pages and slow live requests: 20 searc
 | `<category>.<name>_i` | Only its own category | Ranges, e.g. `autos.ez_i:2015,2020`, `autos.km_i:,100000` |
 
 - **Several values:** comma means "or". `wood,oak` gave 726, exactly 677 + 49.
+- **On the page,** several values stand in one field, joined with a comma (seen for `wood,oak`).
 - **Several attributes:** each `+` means "and". Seven filters plus a word and a category worked together.
 - **Single or multiple choice** is marked per attribute. Brand and TV type are single; colour, material and condition are multiple. More than one value for a single-choice attribute was not tried.
 - **The results page describes its own filters:** names, values, counts and ready-made links are in the `FilterChips` data (`browseMenus.attributeMenus`). There is no need to keep a list of attributes. Values with no results are missing, and a menu that is already filtered shows only "Alle".

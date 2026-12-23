@@ -7,7 +7,7 @@ import logging
 import re
 import traceback
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from typing import TYPE_CHECKING, Protocol
 
@@ -32,12 +32,14 @@ from .base import SendError
 from .searches import SearchDialogs
 
 if TYPE_CHECKING:
+    from ..collector.check import Checked
+    from ..collector.links import Query
     from ..collector.preview import Preview
 
 log = logging.getLogger(__name__)
 
 COMMANDS = {
-    "add": "Add a search: /add <link>, or just share a link",
+    "add": "Add a search: /add kommode bis 50, or a link",
     "searches": "List and edit searches (/searches archived)",
     "status": "Last run, today's numbers, paused or not",
     "pause": "Stop collecting and notifying",
@@ -61,7 +63,12 @@ class Controls(Protocol):
 
 
 class TelegramBot:
-    """Implements `Notifier`. Set `controls` before `start()`."""
+    """Implements `Notifier`. Set `controls` and `check` before `start()`.
+
+    `check` loads the results for the search builder. Without it only links are accepted.
+    """
+
+    check: Callable[[Query], Awaitable[Checked]] | None = None
 
     def __init__(
         self,
@@ -187,19 +194,25 @@ class TelegramBot:
             except TelegramError as e:
                 # BadRequest is a NetworkError in this library, but it is a rejection.
                 network = isinstance(e, (NetworkError, RetryAfter)) and not isinstance(e, BadRequest)
-                raise SendError(f"{type(e).__name__}: {self._redact(e)}", counts=not network) from e
+                raise SendError(f"{type(e).__name__}: {self._redact(e)}", counts=not network,
+                                retry_after=_retry_after(e)) from e
             finally:
                 self._next_send = loop.time() + self._min_interval
 
     async def edit(self, query: CallbackQuery, html: str, keyboard: InlineKeyboardMarkup | None = None) -> None:
-        """Replace the text of the tapped message, or send a new one if it can't be edited."""
+        """Replace the text of the tapped message."""
+        await self.edit_message(query.message.message_id, html, keyboard)
+
+    async def edit_message(self, message_id: int, html: str, keyboard: InlineKeyboardMarkup | None = None) -> int:
+        """Replace a message's text, or send a new one if it can't be edited. Returns the id that now shows it."""
         try:
-            await query.edit_message_text(
-                html, parse_mode=ParseMode.HTML, reply_markup=keyboard,
+            await self.app.bot.edit_message_text(
+                html, self.chat_id, message_id, parse_mode=ParseMode.HTML, reply_markup=keyboard,
                 link_preview_options=LinkPreviewOptions(is_disabled=True))
         except BadRequest as e:
             if "not modified" not in str(e).lower():
-                await self.send_text(html, keyboard)
+                return await self.send_text(html, keyboard)
+        return message_id
 
     # ------------------------------------------------------------ handlers
 
@@ -277,9 +290,10 @@ class TelegramBot:
 
     async def _cmd_add(self, args: str) -> None:
         if args:
-            await self.dialogs.start_add(args)
+            await self.dialogs.start(args)
         else:
-            await self.send_text("Share a Kleinanzeigen search link with me, or send /add followed by the link.")
+            await self.send_text("Send me what you are looking for, like: kommode bis 50. "
+                                 "Or share a Kleinanzeigen search link.")
 
     async def _cmd_searches(self, args: str) -> None:
         await self.dialogs.show_list(archived=args.lower() == "archived")
@@ -328,10 +342,18 @@ class TelegramBot:
 
     async def _cmd_help(self, _: str) -> None:
         lines = [f"/{name} – {escape(text)}" for name, text in COMMANDS.items()]
-        await self.send_text("Share a Kleinanzeigen search link to add it.\n\n" + "\n".join(lines))
+        await self.send_text("Send what you are looking for, like: kommode bis 50 20 km. "
+                             "Or share a Kleinanzeigen search link.\n\n" + "\n".join(lines))
 
     async def _cmd_unknown(self, _: str) -> None:
         await self.send_text("I don't know that command. See /help.")
+
+
+def _retry_after(error: TelegramError) -> float | None:
+    if not isinstance(error, RetryAfter):
+        return None
+    wait = error.retry_after
+    return wait.total_seconds() if isinstance(wait, timedelta) else float(wait)
 
 
 def _berlin_midnight() -> datetime:

@@ -26,7 +26,7 @@ For Linux, see [move-to-linux.md](move-to-linux.md).
    docker compose up -d --build
    ```
 
-6. **Check:** send the bot `/test`. Then share a Kleinanzeigen search link with it.
+6. **Check:** send the bot `/test`. Then send it what you are looking for, like `kommode bis 50`.
 
 ## Everyday commands
 
@@ -43,7 +43,7 @@ Run these in the project folder. They are the same on Linux.
 | Update after a code change | `docker compose up -d --build` |
 | List searches | `docker compose run --rm watcher search list` |
 
-Database changes in a new version are applied on start.
+Database changes in a new version are applied on start. After getting a new version, always use the update command, not `restart`: the settings file is read from this folder at once, and the old program stops at settings it does not know.
 
 **`docker compose down -v` deletes the database.** Without `-v`, `down` is safe.
 

@@ -196,6 +196,7 @@ async def test_send_errors(bot, tg, error, counts):
     with pytest.raises(SendError) as e:
         await bot.send_text("x")
     assert e.value.counts is counts
+    assert e.value.retry_after == (30 if isinstance(error, tuple) and error[0] == 429 else None)
 
 
 async def test_photo_network_error_does_not_fall_back(bot, tg):
