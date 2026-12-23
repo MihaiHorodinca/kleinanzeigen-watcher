@@ -4,7 +4,7 @@ An unattended service that checks saved kleinanzeigen.de searches every 15 minut
 
 It is **live**: the container on this PC messages a real person. Treat commands here as production commands.
 
-Overview for people, and for chats without access to this folder: the Claude Doc "Kleinanzeigen Watcher", <https://claude.ai/artifact/Wk5mV4Ys3p9bBy5kdoWR1e>.
+Overview for people, and for chats without access to this folder: the Claude Doc "Kleinanzeigen Watcher", <https://claude.ai/artifact/Wk5mV4Ys3p9bBy5kdoWR1e>. What each update brought and what comes next: the Claude Doc "Kleinanzeigen Watcher: releases and progress", <https://claude.ai/artifact/JPUXr1jYC8VHrAJvJtDYvP> (the release page).
 
 ## Keep the documentation current
 
@@ -16,9 +16,11 @@ Updating the documentation is part of every change, not a follow-up. The owner w
 | CLI, database schema, status values, log fields, file locations | This file, the Claude Doc |
 | Docker, install, backup, restore | `docs/deployment.md`, `docs/move-to-linux.md`, this file and the Claude Doc if their commands change |
 | Anything learned about the site's pages or links | `docs/site-check.md`, `docs/link-filters.md` |
+| **An update goes live** (every deploy that changes what the owner sees) | The release page: a new top row under "Releases", the "Live now" line, and "Progress" |
+| Work on the next version starts, or plans change | "Progress" on the release page |
 | An open item is settled, or a new one appears | "Open items" in the Claude Doc; for V1.1, V1.2 and V2 plans, the spec too |
 
-For the Claude Doc, use the Claude Docs connector: read it first, edit only what changed, set the date under the title, and add a row to its change log. If the connector is missing, say so in your answer, so the owner knows the doc is behind. Nothing syncs it automatically.
+For the Claude Doc, use the Claude Docs connector: read it first, edit only what changed, and set the date under the title. The same goes for the release page. Keep that one very short: one row per update, one line of plain words about what the owner can now do, no technical detail. A deploy is not finished until its row is there; built but not live belongs under "Progress". If the connector is missing, say so in your answer, so the owner knows the doc is behind. Nothing syncs it automatically.
 
 If documents disagree, trust the code, then this file and `README.md`, then the Claude Doc. The spec (`Kleinanzeigen Watcher – Spec v1.md`) is the original V1 plan and is not kept in step with the code. Its "V1.1" and "V1.2" sections and V2 backlog are the current plan for later versions: add new ideas there.
 
@@ -45,7 +47,7 @@ Run these in the project folder. In Git Bash, `docker` may need `export PATH="$P
 | Back up now | `docker compose exec -T watcher python -m watcher backup` |
 | Apply `config/settings.yaml` | `docker compose restart` |
 | Apply `.env` | `docker compose up -d --force-recreate` |
-| Deploy a code change | `docker compose up -d --build`, right after merging: `config/` is mounted live, and older code stops at a setting it does not know |
+| Deploy a code change (then update the release page) | `docker compose up -d --build`, right after merging: `config/` is mounted live, and older code stops at a setting it does not know |
 | Restore | See `docs/deployment.md`; the service must be stopped |
 
 - `search add` checks the link with one live request. The next scheduled run then sends a header and up to `--starter` cards (default 25). A price range in the link becomes the price rule; the flags override it.
