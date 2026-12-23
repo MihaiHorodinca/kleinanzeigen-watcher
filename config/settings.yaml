@@ -1,0 +1,19 @@
+schedule:
+  interval_minutes: 15      # runs 24/7
+  jitter_seconds: 120       # random +/- per run
+  maintenance_time: "03:30" # Europe/Berlin
+
+collector:
+  max_pages: 3              # page limit per search and run
+  min_delay_seconds: 3      # random wait between any two site requests
+  max_delay_seconds: 8
+  run_timeout_seconds: 300
+
+search_defaults:            # used when a search is added
+  initial_lookback: 25      # ads checked on a search's first run (10-50)
+  allow_vb_without_price: true
+  allow_free: true
+
+global_rules:
+  block_title_words: [defekt, bastler, ersatzteil]
+  skip_wanted_ads: true     # "Suche..." ads

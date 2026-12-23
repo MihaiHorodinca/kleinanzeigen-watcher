@@ -1,0 +1,514 @@
+# Kleinanzeigen Watcher – Spec v1
+
+Dec 21, 2026
+
+## Overview and V1 scope
+
+V1 is a single Python service on the home server that checks Kleinanzeigen every 15 minutes, filters new ads with deterministic rules kept per search in SQLite, and sends every ad that passes to the owner’s phone through a private Telegram bot. An LLM taste scorer follows in V1.2, once V1 has run for a while and collected feedback.
+
+This spec is written for an implementation agent (Claude Code). Where a detail of the Kleinanzeigen site is stated, verify it against saved HTML before relying on it.
+
+**Goals**
+
+- Find newly posted ads in chosen categories around Köln within about 15 minutes of posting.
+- Notify for every ad that passes the hard rules, with rules tight enough that alerts stay useful.
+- Keep every ad, rule decision and user reaction, so rules can be tuned and V1.2 starts with labelled examples.
+- Run unattended for weeks, and report its own failures on Telegram.
+
+**In scope for V1**
+
+1. Searches: added, edited, paused and archived from Telegram by sharing a Kleinanzeigen search link; stored as rows in SQLite.
+2. Collector: reads newest-first result pages for every active search, using only the result cards, and dedupes by ad ID.
+3. Filtering: deterministic rules per search (price limits that always let VB and free ads through, block and required words).
+4. Storage: SQLite for searches and their versions, ads, notifications, feedback and run health.
+5. Notifications: a Telegram bot sends a card for every ad that passes, takes 👍/👎 feedback and a few control commands.
+
+**Later versions**
+
+- V1.2: LLM taste scorer with the first photo, detail-page fetch and a score threshold (see the V1.2 section).
+- V2: any use of the Kleinanzeigen account: no login, no saving to the Merkliste, no messages to sellers in V1.
+- V2: forwarding seller replies, scheduling pickups, writing to the shared calendar.
+
+## Architecture
+
+V1 is a straight pipeline inside one process: each stage reads from and writes to SQLite, so any stage can crash and resume on the next run without losing or repeating work.
+
+*Diagram: Every ad that passes its search rules reaches your phone (watcher data flow · 3 stages in V1, scorer added in V1.2)*
+
++ Kleinanzeigen.de
++ Taste scorer · V1.2
++ Your phone
++ Collector · every 15 min, all rows · skips top ads · dedupes by ad ID
++ Hard rules · per search row · price, free, VB · keyword lists
++ Telegram bot · a card per match · up / down feedback · commands, alerts
++ SQLite store · search rows and versions, ads, notifications, feedback, runs
++ dashed = added in V1.2
++ Collector → Hard rules
++ Hard rules → Telegram bot
++ Kleinanzeigen.de → Collector
++ Your phone ↔ Telegram bot
++ Collector ↔ SQLite store
++ Hard rules ↔ SQLite store
++ Telegram bot ↔ SQLite store
++ Hard rules ⇢ Taste scorer
+
+In V1 the collector only reads public search pages and the bot is the only part that talks to the owner, for matches and health alerts alike. No paid API is involved until the V1.2 scorer slots in between the rules and the bot.
+
+## Tech stack and project structure
+
+The service is one async Python 3.12 process with no web server and no external database.
+
+| Concern | Choice | Why |
+| --- | --- | --- |
+| Language | Python 3.12, `asyncio` | Same language as the other home-server automations |
+| HTTP fetch | `httpx` (async, HTTP/2 off) | Search pages are server-rendered; no browser needed for reading |
+| HTML parsing | `selectolax` | Fast CSS selectors; all selectors kept in one module |
+| Database | SQLite via `aiosqlite`, WAL mode | One file, easy backup, enough for this volume |
+| Scheduling | Own small `asyncio` loop in `watcher/scheduler.py`, driven by config | Independent of Telegram; about 40 lines; easy to reuse for the other automations |
+| Telegram | `python-telegram-bot` v21, long polling | Only sends and receives messages; no open ports |
+| Config | YAML + Pydantic models; secrets in `.env` | Validated at startup, fails loudly on typos |
+| Logging | Standard `logging` with a JSON formatter, rotating files | No extra dependency; one line per event |
+| Tests | `pytest`, `pytest-asyncio`, saved HTML fixtures | Parser tests run offline |
+
+**Repository layout**
+
+```
+kleinanzeigen-watcher/
+  pyproject.toml
+  .env.example            # TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+  config/
+    settings.yaml         # global settings; searches live in the database
+  watcher/
+    main.py               # starts the scheduler and the bot as two tasks, handles shutdown
+    scheduler.py          # interval jobs with jitter, from config
+    config.py             # Pydantic models, loading, validation
+    collector/
+      fetch.py            # HttpFetcher behind a Fetcher interface
+      links.py            # parses, checks and normalises search links
+      parse.py            # ALL site selectors live here
+      collect.py          # one run: fetch -> parse -> dedupe -> store
+    rules.py              # deterministic filters, one function per rule
+    storage/
+      db.py               # connection, migrations
+      schema.sql
+      repo.py             # typed query functions
+    notify/
+      bot.py              # commands, callbacks, sending
+      searches.py         # /add, /searches and the edit flows
+      cards.py            # message formatting
+    health.py             # run checks and alerts
+  tests/
+    fixtures/             # saved search pages
+  data/                   # watcher.db, backups (gitignored)
+  logs/
+```
+
+## Configuration
+
+Searches live only in the database and are managed from Telegram (see Searches below). The config file holds just the global settings; secrets live only in `.env`. The service validates both at startup and refuses to start on errors.
+
+**`config/settings.yaml`**
+
+```yaml
+schedule:
+  interval_minutes: 15      # runs 24/7
+  jitter_seconds: 120       # random +/- per run
+
+search_defaults:            # used when a search is added
+  initial_lookback: 25      # ads checked on a search's first run (10-50)
+  allow_vb_without_price: true
+  allow_free: true
+
+global_rules:
+  block_title_words: [defekt, bastler, ersatzteil]
+  skip_wanted_ads: true     # "Suche..." ads
+```
+
+**`.env`**
+
+- `TELEGRAM_BOT_TOKEN`: from BotFather.
+- `TELEGRAM_CHAT_ID`: the owner’s chat ID; the bot ignores every other chat.
+- File permissions 600, never committed, never logged.
+
+## Searches
+
+A search is a Kleinanzeigen search link plus a few watcher rules, added and managed entirely from Telegram. The owner builds the search on Kleinanzeigen with its own filters, shares the link to the bot, and the bot does the rest.
+
+**What the site check found (2026-12-22)**
+
+- The link carries every filter the site offers. A tested link combined search terms, category, location, radius, price range, private sellers only, offers only and the category’s own filters (pickup only, material). It loaded correctly with 75 results.
+- Filters sit in the path as segments (`preis:20:150`, `anbieter:privat`, `anzeige:angebote`, `sortierung:neuste`) and as `+` attributes after the location code (`+lampen_licht.versand_s:nein`, `+global.material:metal`). The site accepts the segments in any order and normalises them itself.
+- The results page shows the active filters as readable chips (“Lampen & Licht · Köln · Nur Abholung · Metall · 20–150 €”) and a count (“1–25 von 75”). The bot reuses these to confirm a search, so it needs no category tables.
+- A page holds 25 ads, so a 50-ad starter batch takes 2 requests.
+- Paid top ads have no timestamp. Bumped ads are real: an ad with a much older ID showed as “Heute, 11:05” between new ads.
+- Cards show price drops (old price struck through), which V2 price tracking can use.
+- Saved-search links (`m-suche-verwenden.html?id=…`, from the saved-search list or alert emails) only work when logged in, so they cannot be used.
+- Not confirmed: whether the Android app can share a search link. Sharing from the phone’s browser on kleinanzeigen.de always works; M0 checks the app.
+
+**Fields of a search row**
+
+| Field | Set by | Notes |
+| --- | --- | --- |
+| Name | Owner, when adding | Shown on cards and in `/searches` |
+| Link | Shared link | All site-side filters: terms, category, place, radius, seller type, category filters |
+| Filter summary | Bot, from the site’s chips | Read-only, shown to confirm what the link does |
+| Min / max price | Owner (buttons) | Watcher rule, not in the link (see VB and free ads) |
+| VB without price | Default on | Let through “VB” ads that show no number |
+| Free ads | Default on | Let through “Zu verschenken” ads |
+| Block words | Owner (typed list) | Reject when found in the title; description matching is opt-in |
+| Required words | Owner (typed list) | At least one must be in title or snippet; catches ads in the wrong category |
+| Starter batch | Owner, 10–50 | Ads checked on the first run, default 25 |
+| State | Buttons | Active, paused or archived |
+
+**VB and free ads are never lost to the price filter.** A price range in the link may drop “VB” ads without a number and free ads on the site’s side. So when a shared link contains a price segment, the bot moves it into the row’s own min/max price and strips it from the stored link. The watcher then applies the price itself and always lets VB-without-price and free ads through, unless the owner turns that off for a search.
+
+**Block words check the title only by default.** In the site check, a good IKEA floor lamp mentioned “inkl. Leuchtmittel” in its description. A description-wide block on “leuchtmittel” would have dropped it.
+
+**Managing searches in Telegram**
+
+1. **Add:** `/add <link>` (or just share a link to the bot). The bot follows redirects, rejects anything that is not a kleinanzeigen.de search page, moves the price into rules, adds `sortierung:neuste`, fetches page 1 once and replies with the filter chips, the result count, three sample titles and “Name this search”. The owner types a name, picks a starter batch size, and taps Save. The first run starts right away.
+2. **List:** `/searches` shows each search with its name, state and new ads in the last 7 days, each with an Open button.
+3. **Edit:** a search’s card has buttons: Price, Radius, Block words, Required words, VB / free toggles, Starter batch, Replace link. Price and radius are rewritten by the bot; anything else the site filters (terms, category, material…) changes with Replace link, which keeps the search’s history.
+4. **Pause / resume:** one tap; a paused search is skipped by every run.
+5. **Archive / restore:** one tap with a confirm. Archived searches keep all their ads and history and can be restored from `/searches archived`. There is no hard delete.
+
+Every change creates a new version of the search’s criteria, so each ad stays linked to the rules that judged it. A replaced link or a restored search does not re-run the starter batch; only ads newer than the stored ones are picked up.
+
+**Link checks.** Rejected with a hint: saved-search links, single-ad links (`/s-anzeige/…`), and links whose page shows 0 results. Accepted with a warning: links without a location (all of Germany) or with a radius over 50 km.
+
+## Collector
+
+Each run reads page 1 of every enabled search, newest first, using only the result cards: they carry title, price, place, time, snippet and thumbnail, enough for the V1 rules. That keeps traffic to about one request per search per run. The collector never logs in and never touches the owner’s account.
+
+**Run steps (for every active search, oldest first, one after another, never in parallel)**
+
+1. Load the search once and fetch its stored link (already newest-first; the page segment is added for later pages). Wait a random 3–8 s between any two requests to the site.
+2. Parse every result card into an `AdSummary`.
+3. Drop paid top ads: cards marked as top/featured, or cards with no timestamp. They sit above new ads and would otherwise look new forever.
+4. Insert every card whose ad ID is not yet in `ads`, with status `new`. An ad that two searches find is stored once, under the first search that saw it. Read the whole page instead of stopping at the first known ID: a seller can bump an old ad back to the top, and stopping there would hide newer ads below it.
+5. Fetch the next page only when page 1 held no known ID and `max_pages` allows. Hitting `max_pages` while still finding only new ads logs a `catch_up_limit` warning.
+6. Update the row’s last run time and new-ad count, then record the run in `runs`: pages fetched, cards parsed, new ads, top ads skipped, errors, duration.
+
+**First run of a search.** A search row that has never run looks back over its newest `initial_lookback` ads (default 25, set per row from 10 to 50), fetching as many pages as that takes, at most 3. Those ads go through the rules like any others, and the ones that pass are sent as a starter batch, so a new search immediately shows what is already on the site. Older ads on the fetched pages are stored as `seen_baseline` and never sent. Every later run only picks up ads newer than what is stored. This also covers the first start on an empty database.
+
+**`AdSummary` fields parsed from the card**
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `ad_id` | str | From the card’s ad-id attribute, else the trailing number of the ad URL |
+| `url` | str | Absolute URL |
+| `title` | str | Trimmed |
+| `price_eur` | int or null | Null when no number is shown |
+| `price_type` | enum | `fixed`, `vb` (negotiable), `free` (“Zu verschenken”), `unknown` |
+| `location_text` | str | District and postcode as shown |
+| `distance_km` | float or null | Parsed from “(x km)” when shown |
+| `posted_at` | datetime | “Heute, HH:MM” / “Gestern, HH:MM” / “DD.MM.YYYY”, in Europe/Berlin |
+| `snippet` | str | Short description text on the card |
+| `thumb_url` | str or null | First image |
+| `shipping` | bool | True when the card shows the shipping option |
+| `is_top` | bool | Paid placement marker |
+
+**Fetcher interface.** `HttpFetcher` implements a small `Fetcher` interface, `async get(url) -> FetchResult(status, html, final_url)`, so a browser-based fetcher can be added later without touching the collector. It sends a normal desktop browser User-Agent and `Accept-Language: de-DE`, keeps cookies for the life of one run only, and uses a 20 s timeout.
+
+**Block detection.** Treat as blocked: HTTP 403 or 429, a captcha or consent wall, or a 200 page where the parser finds zero cards on a search that normally has results. On a block, stop the run, back off (30 min, then 60, then 120), and alert on Telegram after the second blocked run in a row. Never retry in a tight loop.
+
+**Parser rules.** Every CSS selector and text pattern lives in `collector/parse.py`. Tests run against saved HTML in `tests/fixtures/`. When a parse returns cards with missing required fields (`ad_id`, `url`, `title`), count them as parse errors; more than 20% errors in a run raises a `parser_drift` alert.
+
+## Filtering
+
+Filtering in V1 is deterministic only: each ad is checked against its search row’s rules, and every ad that passes is sent. The LLM taste scorer joins in V1.2 as a second stage. Every decision is stored with its reason, so a missed or unwanted alert can be traced.
+
+**Ad status lifecycle**
+
+`new` → `rejected_rule` (end) or `notify_queued` → `notified` (or `notify_failed` after retries). Side state: `seen_baseline` (ads past the lookback on a search’s first run).
+
+**Rules (`watcher/rules.py`)**
+
+Pure functions over `AdSummary` + the search’s row. Each returns `pass` or `reject(rule_name, detail)`. The first reject wins and is stored with the row’s version, so later criteria changes never rewrite past decisions. Order:
+
+1. `wanted_ad`: title starts with “Suche” or the card is marked as a wanted ad (when `skip_wanted_ads`).
+2. `price`: a `fixed` or `vb` ad with a number must sit inside the search’s min/max. A `vb` ad without a number passes when `allow_vb_without_price` (default on). A `free` ad passes when `allow_free` (default on). An `unknown` price passes, so nothing is lost to a parsing gap.
+3. `block_words`: global + search lists, case-insensitive, whole-word with umlaut folding (ä→ae etc.), matched on the title; on title + snippet only for searches that opt in.
+4. `required_words`: when the list is non-empty, at least one must appear in title + snippet.
+
+Top ads and distance need no rule: the collector already drops top ads, and the radius in the search URL limits distance on the site’s side.
+
+## Storage
+
+One SQLite file, `data/watcher.db`, in WAL mode, holds all state. Migrations are numbered SQL files applied at startup and tracked in `schema_version`. All timestamps are UTC ISO-8601 strings; display converts to Europe/Berlin.
+
+```sql
+CREATE TABLE ads (
+  ad_id            TEXT PRIMARY KEY,
+  search_id        INTEGER NOT NULL REFERENCES searches(id),
+  search_version   INTEGER NOT NULL,        -- criteria version that judged the ad
+  url              TEXT NOT NULL,
+  title            TEXT NOT NULL,
+  price_eur        INTEGER,
+  price_type       TEXT NOT NULL,          -- fixed | vb | free | unknown
+  location_text    TEXT,
+  distance_km      REAL,
+  shipping         INTEGER NOT NULL DEFAULT 0,
+  posted_at        TEXT,
+  snippet          TEXT,
+  thumb_url        TEXT,
+  status           TEXT NOT NULL,          -- see Filtering lifecycle
+  reject_rule      TEXT,
+  reject_detail    TEXT,
+  first_seen_at    TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+CREATE INDEX ads_status ON ads(status);
+CREATE INDEX ads_search_seen ON ads(search_id, first_seen_at);
+
+CREATE TABLE notifications (
+  id               INTEGER PRIMARY KEY,
+  ad_id            TEXT REFERENCES ads(ad_id),   -- null for alerts
+  kind             TEXT NOT NULL,          -- match | alert
+  state            TEXT NOT NULL,          -- queued | sent | failed
+  telegram_msg_id  INTEGER,
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  last_error       TEXT,
+  created_at       TEXT NOT NULL,
+  sent_at          TEXT,
+  UNIQUE (ad_id, kind)
+);
+
+CREATE TABLE feedback (
+  id               INTEGER PRIMARY KEY,
+  ad_id            TEXT NOT NULL REFERENCES ads(ad_id),
+  rating           TEXT NOT NULL,          -- up | down
+  created_at       TEXT NOT NULL
+);                                         -- latest row per ad wins
+
+CREATE TABLE runs (
+  id               INTEGER PRIMARY KEY,
+  started_at       TEXT NOT NULL,
+  finished_at      TEXT,
+  outcome          TEXT,                   -- ok | blocked | error | skipped
+  pages_fetched    INTEGER, cards_parsed INTEGER, parse_errors INTEGER,
+  new_ads          INTEGER, top_skipped INTEGER,
+  rejected         INTEGER, notified INTEGER,
+  error            TEXT
+);
+
+CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT);  -- paused flag, backoff_until
+```
+
+**Search criteria**
+
+```sql
+CREATE TABLE searches (
+  id                     INTEGER PRIMARY KEY,
+  name                   TEXT NOT NULL UNIQUE,
+  state                  TEXT NOT NULL DEFAULT 'active',  -- active | paused | archived
+  link                   TEXT NOT NULL,      -- normalised: newest-first, no price segment
+  source_link            TEXT NOT NULL,      -- exactly what the owner shared
+  filter_summary         TEXT,               -- the site's chips, for display
+  min_price_eur          INTEGER,
+  max_price_eur          INTEGER,
+  allow_vb_without_price INTEGER NOT NULL DEFAULT 1,
+  allow_free             INTEGER NOT NULL DEFAULT 1,
+  block_words_json       TEXT NOT NULL DEFAULT '[]',
+  block_in_snippet       INTEGER NOT NULL DEFAULT 0,
+  required_words_json    TEXT NOT NULL DEFAULT '[]',
+  initial_lookback       INTEGER NOT NULL DEFAULT 25,
+  version                INTEGER NOT NULL DEFAULT 1,
+  first_run_done         INTEGER NOT NULL DEFAULT 0,
+  last_run_at            TEXT,
+  last_new_ads           INTEGER,
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL
+);
+
+CREATE TABLE search_versions (
+  search_id     INTEGER NOT NULL REFERENCES searches(id),
+  version       INTEGER NOT NULL,
+  criteria_json TEXT NOT NULL,               -- full snapshot: link + rules
+  changed_by    TEXT NOT NULL,               -- add | edit | replace_link | restore
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY (search_id, version)
+);
+```
+
+Every add or edit from Telegram increments `version` and writes a `search_versions` row in the same transaction. Each ad’s `search_version` points at the snapshot that judged it. A full export of all searches (`/export`, a JSON file sent in the chat) doubles as a backup.
+
+**Rules**
+
+- `ads.ad_id` is the dedupe key. An insert that conflicts is a no-op, so a crash mid-run is safe to repeat.
+- `notifications` has `UNIQUE(ad_id, kind)`, so one ad can never be sent twice.
+- Retention: keep all rows; delete `rejected_rule` ads older than 90 days and run rows older than 60 days, nightly.
+- Backup: nightly `VACUUM INTO data/backup/watcher-YYYY-MM-DD.db`, keep 7.
+
+## Telegram bot
+
+The bot is private: it talks only to `TELEGRAM_CHAT_ID`, uses long polling from the home server, and ignores every other chat without replying. It is the first piece of the shared notification hub, so the sending code sits behind a small `Notifier` interface that other automations can reuse later.
+
+**Match card**
+
+Sent with `sendPhoto` (thumbnail or first photo) and an HTML caption, max 1,024 characters:
+
+```
+💡 Lamps
+<b>Messing Stehlampe 70er, Opalglas</b>
+45 € VB · Ehrenfeld (6 km) · Heute 17:42 · Versand möglich
+Snippet: Schöne alte Stehlampe aus Messing, funktioniert einwandfrei…
+```
+
+Inline keyboard, one row: `🔗 Open` (URL button to the ad) · `👍` · `👎`. Without a thumbnail, fall back to `sendMessage` with the same text. The shipping part appears only when the card shows shipping; the snippet is cut to 160 characters.
+
+**Feedback buttons**
+
+- Callback data: `fb:<ad_id>:up` or `fb:<ad_id>:down` (well under Telegram’s 64-byte limit).
+- On tap: insert a `feedback` row, answer the callback with a toast (“Saved 👍”), and edit the keyboard so the chosen button shows ✅. Tapping the other one changes the rating.
+- In V1 feedback is only stored, for tuning rules by hand; V1.2 uses it as scorer examples.
+
+**Commands**
+
+| Command | Effect |
+| --- | --- |
+| `/add <link>` | Starts adding a search (sharing a bare link does the same) |
+| `/searches` | Lists active and paused searches with buttons; `/searches archived` lists archived ones |
+| `/status` | Last run time and outcome, ads today (new / passed rules / sent), paused or not |
+| `/pause` | Stops all collecting and notifying until `/resume`; survives restarts |
+| `/resume` | Clears pause and backoff, runs once now |
+| `/run` | Starts one run now unless one is already running |
+| `/today` | Lists today’s sent matches as short lines with links |
+| `/export` | Sends all searches as a JSON file |
+| `/test` | Sends a sample card, to check formatting |
+
+**Sending rules**
+
+- The pipeline inserts `notifications` rows; at the end of each run the job sends every `queued` row, oldest first. A failed send stays `queued` and is retried at the end of the next run; after 3 attempts it is marked `failed` and logged. No separate sender loop is needed.
+- Respect Telegram limits: at most 1 message per second to the chat.
+- Starter batch (a search’s first run): one header message (“New search Lamps: 18 of 50 recent ads pass”), then one card per passing ad, newest first.
+- Later runs: if a run produces more than 8 matches, send the 5 newest as cards and the rest as one summary message with links, and log it: that many matches means the rules are too loose.
+- The watcher runs 24/7 and sends as soon as it finds something; muting or scheduling notifications is done in Telegram.
+- Alerts (block, parser drift, crash) are plain messages prefixed with ⚠️, and the same alert type is sent at most once per 6 hours.
+
+## Scheduling, health and deployment
+
+One process runs two independent `asyncio` tasks: the scheduler, which triggers the collector every 15 minutes around the clock plus a nightly maintenance job, and the Telegram bot, which only sends and receives messages. Neither depends on the other’s library, so other automations can reuse the scheduler and the bot separately.
+
+**Scheduling**
+
+- `watcher/scheduler.py` holds a list of jobs from config, each with an interval or a daily time and an optional jitter. The loop sleeps until the next due job, runs it, and computes the next time. Jobs run one at a time.
+- Collector job: every `interval_minutes` (15) with ±`jitter_seconds` (120), 24/7. If a run is still going when the next one is due, the next one is skipped, not queued. Skipped while paused or while `backoff_until` is in the future (logged as `skipped`).
+- Maintenance job at 03:30: retention cleanup and the `VACUUM INTO` backup.
+- A run has a hard timeout of 5 minutes; on timeout it is cancelled and recorded as `error`.
+- `/run` and `/pause` from Telegram call into the scheduler through two plain functions (`run_now()`, `set_paused()`), not through the bot library.
+- Future automations that share the logged-in browser (V2) take a file lock first; the V1 collector does not need it because it never uses that browser.
+
+**Health checks and alerts**
+
+| Alert | Trigger |
+| --- | --- |
+| Blocked | Two blocked runs in a row (403/429/captcha/empty page) |
+| Parser drift | More than 20% parse errors, or 0 cards on 3 runs in a row for a search that usually has results |
+| No new ads | No new ads in any search for 12 hours (long enough to ride out quiet nights) |
+| Crash | Unhandled exception in a job; the job logs the traceback and the service keeps running |
+
+**Logging.** JSON lines to `logs/watcher.log`, rotated daily, kept 14 days. Every log line for one run carries its `run_id`. Never log secrets, full HTML or full prompts; log ad IDs, counts, durations and errors.
+
+**Deployment on the home server (old gaming laptop)**
+
+- Primary target: Linux (Ubuntu Server or Debian). Install with `uv` or `pip` into a virtualenv.
+- Run as a `systemd` service with `Restart=on-failure`, `RestartSec=30`, its own unprivileged user, and `WorkingDirectory` set to the repo.
+- Windows fallback, if the laptop still runs Windows: run the same entry point with NSSM or Task Scheduler “at startup”. Keep all paths `pathlib`-based so both work.
+- Laptop settings: never sleep on lid close or idle, power plugged in, automatic restart after power loss if the BIOS allows.
+- Graceful shutdown on SIGTERM: finish the current DB write, stop polling, close the HTTP client.
+- No ports are opened; the bot uses outbound long polling only.
+
+## Milestones and acceptance criteria
+
+Build in four milestones, each ending with something runnable. Do not start a milestone until the previous one meets its criteria.
+
+1. **M0 — Site check and fixtures.** Fetch a lamps search with `httpx` from the home server. Save 3 search pages to `tests/fixtures/`, including a page with top ads, a free ad, a VB ad without price, a bumped old ad and a filtered link with chips. Check whether the Android app can share a search link, and what that link looks like. Check whether a link with a price range drops VB-without-price and free ads.
+   - Done when: fixtures are saved, and a short note in the repo confirms plain HTTP works from the home network and records the app-sharing result.
+2. **M1 — Collector, rules and storage.** Parser, fetcher, link handling (parse, normalise, strip price), schema, migrations, dedupe, rules, `runs` table, CLI `python -m watcher collect --once --dry-run` that prints what would be sent.
+   - Done when: parser, link and rule tests pass on all fixtures; two runs in a row insert no duplicates; a new search’s first run takes exactly its starter batch and stores older ads as baseline; top ads never appear as new; a bumped old ad does not hide newer ads; VB-without-price and free ads pass a price-limited search.
+3. **M2 — Telegram.** Bot, cards, starter batch, sending after each run, feedback, search management (`/add`, `/searches`, edit, pause, archive, export), commands, alerts.
+   - Done when: a search can be added from a shared link, edited, paused, archived and restored from the phone without touching the laptop; every change writes a version; `/test` shows a correct card; 👍/👎 are stored; messages from another chat are ignored; a send that fails during a network cut is delivered after the next run.
+4. **M3 — Service.** Scheduler, health checks, logging, backups, systemd unit, README with setup steps.
+   - Done when: the service runs 72 hours unattended on the laptop with no crash, no duplicate notifications, and every run recorded; a forced block (bad URL returning 403) produces exactly one alert.
+
+**Tests that must exist**
+
+- Parser: each `AdSummary` field on each fixture, including date parsing for “Heute”, “Gestern” and full dates across midnight and DST changes.
+- Links: segments in any order, `+` attributes, price segment moved into rules, newest-first added, page segment added, saved-search and single-ad links rejected, redirects followed.
+- Rules: price edge cases (VB without number, free, unknown, exactly at max), title-only vs snippet block words, umlaut folding, whole-word matching.
+- Search changes: each edit writes exactly one version; archive and restore keep the history; a replaced link does not re-run the starter batch.
+- Pipeline: an ad moves through every status exactly once; repeating a run is idempotent.
+- Bot: callback parsing, the add flow’s steps, and the chat-ID guard.
+
+## V1.1 — Search builder and faster resend
+
+V1.1 has exactly these two parts (decided 2026-12-23). The taste scorer moved to V1.2.
+
+**Search builder.** Add and edit searches with buttons in the bot. Defined in [docs/search-builder.md](docs/search-builder.md), with its own "Done when" list.
+
+**Faster resend.** In V1 an undelivered message waits for the next run, up to about 17 minutes. In V1.1, retry only the queued messages after 30 s, 1, 2, 5 and then every 10 minutes, with some jitter, until they are sent. If Telegram names a waiting time, use that. Retries never request pages from Kleinanzeigen, stop during a pause, and do not use up the 3 attempts, which still count only rejections by Telegram.
+
+Done when: a test cuts the connection during a send, and the message arrives exactly once soon after the connection returns, without waiting for the next run.
+
+## V1.2 — Taste scorer
+
+V1.2 adds an LLM score between the rules and Telegram, so only ads that fit the owner’s taste are sent. It starts once V1 has run for a few weeks: by then the rules are tuned and the 👍/👎 data gives the scorer real examples.
+
+**Pipeline change.** Ads that pass the rules get their detail page fetched (full description, attributes such as condition and size, first full-size photo). The rules’ `block_keywords` run again on the full description, then the scorer runs. Statuses gain `scored`, `below_threshold`, `score_failed` (retried next run, max 3 tries) and `unscored_budget`.
+
+**Scorer.** One Anthropic Messages API call per ad, temperature 0, `max_tokens` 300. Input: the system prompt with `config/taste.md`, up to `feedback_examples` recently rated ads, the ad’s text and attributes (description cut to 1,500 characters), and the first photo resized to 768 px. Output is strict JSON, validated with Pydantic and retried once on invalid output:
+
+```json
+{"score": 0, "reason": "one sentence, max 140 characters", "style_tags": [], "red_flags": []}
+```
+
+Scale: 0–3 not my taste or wrong item; 4–6 plausible but ordinary; 7–8 a good match; 9–10 rare find or clearly underpriced.
+
+**Config additions**
+
+```yaml
+scoring:
+  enabled: true
+  model: claude-haiku-5-5
+  notify_threshold: 7       # 0 = send everything that passes the rules
+  use_photo: true
+  max_calls_per_day: 400    # above it, ads are stored unscored
+  feedback_examples: 10     # 0 = no examples in the prompt
+```
+
+Plus `config/taste.md` (styles, materials, per-category wishes, things to avoid) and `ANTHROPIC_API_KEY` in `.env`. With `enabled: false` the pipeline behaves exactly like V1, so the scorer can be switched off without a deploy.
+
+**Other changes**
+
+- Storage: a `scores` table (score, reason, tags, flags, model, tokens) and `description`, `attributes_json`, `photo_url`, `score_attempts` columns on `ads`; image cache in `data/images/`, cleaned after 30 days.
+- Telegram: the card gains a score line, the reason and any red flags; `/status` shows LLM calls today against the budget.
+- Health: alerts for 5 scorer failures in a row and for the daily budget being reached.
+- Done when: 20 real ads scored and checked by the owner look sensible, and the scorer handles invalid JSON, API errors and missing photos without crashing.
+
+## Assumptions, open decisions and V2
+
+**Assumptions in this spec**
+
+- The laptop runs Linux; Windows is supported as a fallback.
+- Search pages can be read with plain HTTP, as the cloud-browser dry run read them without login or captcha. M0 confirms this from the home network.
+- Kleinanzeigen’s terms do not allow automated access. V1 keeps the load low (one page per search every 15 minutes, no detail pages until V1.2) and never uses the account, so a block costs only the watcher, not the account.
+
+**Open decisions for the owner**
+
+- [ ] Build the first searches on Kleinanzeigen (lamps, commodes, TVs) and note the price limits and block words for each.
+- [ ] Confirm the default starter batch size (25 ads).
+- [ ] Confirm the laptop’s operating system.
+- [ ] Create the bot in BotFather and put the token and chat ID in `.env`.
+- [ ] For V1.2: write `taste.md` (styles, materials, things to avoid), ideally with 5–10 links to ads you would have bought.
+
+**V2 backlog**
+
+- Small ideas, not planned (2026-12-23): a per-search switch that requires a search word in the title; silent messages at night; a message after the watcher was offline; skipping reposted ads.
+- Account actions through the logged-in home-server Chrome (dedicated profile, debug port on localhost, Playwright `connect_over_cdp`, shared lock): 💾 save to the Merkliste, ✉️ draft a German message and send it only after the owner taps Send.
+- Session-expiry check with a Telegram ping to log in again by hand.
+- Forward seller replies to Telegram; agreed pickups into the shared calendar.
+- Learn from feedback: suggest threshold and rule changes weekly from 👍/👎 data.
+- Price-drop tracking for ads already seen.
+- Feed matches into the daily brief.
+- Fallback fetcher: headless Playwright Chromium with a fresh context per run, switched on in config only if plain HTTP gets blocked.

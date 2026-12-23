@@ -1,0 +1,5 @@
+*
+!requirements.lock
+!watcher
+!config
+**/__pycache__

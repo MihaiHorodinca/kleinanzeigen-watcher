@@ -1,0 +1,22 @@
+name: kleinanzeigen-watcher
+
+services:
+  watcher:
+    build: .
+    image: kleinanzeigen-watcher:local
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    env_file: .env
+    volumes:
+      - ./config:/app/config:ro
+      # Named volumes, not folders: SQLite's WAL mode is unreliable on Windows folder mounts.
+      - data:/data
+      - logs:/logs
+      - ./backups:/backups
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+volumes:
+  data:
+  logs:

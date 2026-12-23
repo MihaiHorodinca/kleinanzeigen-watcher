@@ -1,0 +1,299 @@
+import asyncio
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from tests.helpers import SETTINGS, ad, add, statuses
+from watcher.collector.collect import is_old
+from watcher.collector.fetch import FetchError
+from watcher.config import BERLIN
+from watcher.models import PriceType, SearchState
+from watcher.notify.base import SendError
+from watcher.storage import repo
+
+
+def page(start, count=25, **kw):
+    """Newest first: higher ids are newer."""
+    return [ad(start - i, minutes_ago=60 + i, **kw) for i in range(count)]
+
+
+async def first_run(watcher, site, notifier, key="kommode"):
+    site.pages[key] = [page(1000)]
+    await watcher.run()
+    notifier.cards.clear()
+    notifier.texts.clear()
+    site.requests.clear()
+
+
+async def test_first_run_takes_exactly_the_starter_batch(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [page(1000), page(900)]
+    s = await watcher.run()
+    st = await statuses(db)
+    assert len(site.requests) == 1 and s.new_ads == 10 and s.notified == 10
+    assert notifier.cards == [str(1000 - i) for i in range(10)]  # newest first
+    assert "10 of 10" in notifier.texts[0]
+    assert [v for v in st.values()].count("seen_baseline") == 15
+
+
+async def test_first_run_reads_more_pages_for_a_bigger_batch(db, site, watcher):
+    await add(db, initial_lookback=50)
+    site.pages["kommode"] = [[ad(5000, is_top=True)] + page(1000), page(900), page(800)]
+    assert (await watcher.run()).new_ads == 50
+    assert len(site.requests) == 2
+
+
+async def test_second_run_is_idempotent(db, site, watcher, notifier):
+    await add(db)
+    await first_run(watcher, site, notifier)
+    before = await db.all("SELECT * FROM ad_matches")
+    s = await watcher.run()
+    assert (s.new_ads, s.notified, notifier.cards) == (0, 0, [])
+    assert [tuple(r) for r in before] == [tuple(r) for r in await db.all("SELECT * FROM ad_matches")]
+
+
+async def test_bumped_old_ad_does_not_hide_newer_ones_and_top_ads_never_count(db, site, watcher, notifier):
+    await add(db)
+    await first_run(watcher, site, notifier)
+    top = ad(9999, posted_at=None)
+    bumped = ad(995, minutes_ago=0)  # already known, back at the top
+    site.pages["kommode"] = [[top, bumped, ad(1001, minutes_ago=0)] + page(1000, 22)]
+    s = await watcher.run()
+    assert notifier.cards == ["1001"] and s.top_skipped == 1
+    assert "9999" not in await statuses(db)
+
+
+async def test_old_ads_sliding_up_from_page_two_are_not_new(db, site, watcher, notifier):
+    await add(db)
+    await first_run(watcher, site, notifier)
+    site.pages["kommode"] = [page(990, 15) + [ad(500 - i, minutes_ago=3000) for i in range(10)]]
+    await watcher.run()
+    assert notifier.cards == [] and (await statuses(db))["500"] == "seen_baseline"
+
+
+async def test_catches_up_over_pages_after_downtime(db, site, watcher, notifier, caplog):
+    await add(db)
+    await first_run(watcher, site, notifier)
+    fresh = [[ad(2000 - 25 * p - i, minutes_ago=0) for i in range(25)] for p in range(4)]
+    site.pages["kommode"] = fresh
+    s = await watcher.run()
+    assert s.new_ads == 75 and len(site.requests) == 3
+    assert any(r.message == "catch_up_limit" for r in caplog.records)
+
+
+async def test_more_than_eight_matches_become_five_cards_and_a_summary(db, site, watcher, notifier):
+    await add(db)
+    await first_run(watcher, site, notifier)
+    # Posted slightly ahead: just after a full minute, ads a few seconds old would predate the baseline.
+    site.pages["kommode"] = [[ad(1100 - i, minutes_ago=(i - 9) / 60) for i in range(9)] + page(1000, 16)]
+    s = await watcher.run()
+    assert notifier.cards == ["1096", "1097", "1098", "1099", "1100"]
+    assert len(notifier.texts) == 1 and s.notified == 9
+    assert await repo.queued(db) == []
+
+
+async def test_vb_and_free_pass_a_price_limit(db, site, watcher, notifier):
+    await add(db, min_price_eur=20, max_price_eur=60)
+    site.pages["kommode"] = [[ad(5, price_type=PriceType.VB, price_eur=None), ad(4, price_type=PriceType.FREE, price_eur=None),
+                              ad(3, price_eur=61), ad(2, price_eur=60)]]
+    await watcher.run()
+    assert notifier.cards == ["5", "4", "2"]
+    row = await db.one("SELECT * FROM ad_matches WHERE ad_id='3'")
+    assert (row["status"], row["reject_rule"], row["search_version"]) == ("rejected_rule", "price", 1)
+
+
+async def test_overlapping_searches_each_judge_but_send_once(db, site, watcher, notifier):
+    await add(db, "lampen", max_price_eur=10)
+    await add(db, "vintage")
+    await add(db, "retro")
+    for k in ("lampen", "vintage", "retro"):
+        site.pages[k] = [[ad(1)]]
+    await watcher.run()
+    assert notifier.cards == ["1"]
+    assert [(await statuses(db, i))["1"] for i in (1, 2, 3)] == ["rejected_rule", "notified", "duplicate"]
+
+
+@pytest.mark.parametrize("how", ["replace_link", "restore"])
+async def test_new_link_or_restore_sends_only_newer_ads(db, site, watcher, notifier, how):
+    s = await add(db)
+    await first_run(watcher, site, notifier)
+    if how == "restore":
+        await repo.set_state(db, s.id, SearchState.ARCHIVED)
+        s = await repo.restore_search(db, s.id)
+    else:
+        s = await repo.update_criteria(db, s.id, how, rebaseline=True, link=s.link + "+x:y")
+    assert s.version == 2 and s.first_run_done and s.state == "active"
+    site.pages["kommode"] = [[ad(7001, minutes_ago=-1)] + [ad(7000 - i, minutes_ago=5 + i) for i in range(24)], page(6000)]
+    await watcher.run()
+    assert notifier.cards == ["7001"] and len(site.requests) == 1
+    assert len(await db.all("SELECT * FROM search_versions")) == 2
+
+
+async def test_link_replaced_during_the_run_drops_the_result(db, site, watcher, notifier):
+    s = await add(db)
+    site.pages["kommode"] = [page(1000)]
+
+    async def replace_link(_):
+        await repo.update_criteria(db, s.id, "replace_link", link="other")
+    site.hook = replace_link
+    await watcher.run()
+    assert await statuses(db) == {} and not (await repo.get_search(db, s.id)).first_run_done
+
+
+async def test_search_added_during_a_run_is_included(db, site, watcher, notifier):
+    await add(db)
+    site.pages |= {"kommode": [[ad(1)]], "lampe": [[ad(2)]]}
+
+    async def add_other(_):
+        site.hook = None
+        await add(db, "lampe")
+    site.hook = add_other
+    await watcher.run()
+    assert notifier.cards == ["1", "2"]
+
+
+async def test_outage_keeps_messages_queued_for_as_long_as_it_lasts(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    notifier.fail = SendError("offline", counts=False)
+    for _ in range(5):
+        await watcher.run()
+    assert notifier.attempts == 5  # gives up for the run after the first failure
+    assert (await statuses(db))["1"] == "notify_queued"
+    notifier.fail = None
+    await watcher.run()
+    assert notifier.cards == ["1"] and (await statuses(db))["1"] == "notified"
+
+
+async def test_rejected_message_fails_after_three_attempts(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    notifier.fail = SendError("bad", counts=True)
+    for _ in range(4):
+        await watcher.run()
+    assert notifier.attempts == 6  # header and card, three times each
+    assert (await statuses(db))["1"] == "notify_failed"
+
+
+async def test_blocks_back_off_and_alert_once(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    site.status = 403
+    minutes = []
+    for _ in range(4):
+        assert (await watcher.run()).outcome == "blocked"
+        until = repo.parse_ts(await repo.kv_get(db, "backoff_until"))
+        minutes.append(round((until - repo.now_utc()).total_seconds() / 60))
+        assert (await watcher.run()).outcome == "skipped"
+        await repo.kv_set(db, backoff_until=repo.ts(repo.now_utc()))
+    assert minutes == [30, 60, 120, 120] and len(site.requests) == 4
+    assert len(notifier.texts) == 1 and "blocked 2 runs" in notifier.texts[0]
+    site.status = 200
+    assert (await watcher.run()).outcome == "ok"
+    assert await repo.kv_get(db, "block_streak") is None
+
+
+async def test_network_error_is_not_a_block_and_stops_early(db, site, watcher):
+    for k in ("a", "b", "c"):
+        await add(db, k)
+    site.error = FetchError("offline")
+    s = await watcher.run()
+    assert s.outcome == "error" and len(site.requests) == 2
+    assert await repo.kv_get(db, "backoff_until") is None
+
+
+async def test_crash_in_one_search_alerts_and_spares_the_others(db, site, watcher, notifier):
+    await add(db, "a")
+    await add(db, "b")
+    site.pages["b"] = [[ad(1)]]  # "a" is missing, so parsing it raises
+    s = await watcher.run()
+    assert s.outcome == "error" and notifier.cards == ["1"]
+    assert any("⚠️" in t for t in notifier.texts)
+
+
+async def test_parser_drift_and_zero_card_alerts(db, site, watcher, notifier):
+    await add(db)
+    await first_run(watcher, site, notifier)
+    site.parse_errors = 10
+    await watcher.run()
+    assert "10 of 35" in notifier.texts.pop()
+    site.parse_errors = 0
+    await db.conn.execute("DELETE FROM notifications WHERE kind='alert'")
+    site.pages["kommode"] = [[]]
+    for _ in range(5):
+        await watcher.run()
+    assert len(notifier.texts) == 1 and "3 runs" in notifier.texts[0]
+
+
+async def test_quiet_alert_needs_active_searches_and_unpaused_time(db, site, watcher, notifier):
+    s = await add(db)
+    await first_run(watcher, site, notifier)
+    old = repo.ts(repo.now_utc() - timedelta(hours=13))
+    await db.conn.execute("UPDATE ad_matches SET created_at=?", (old,))
+    await db.conn.execute("UPDATE searches SET created_at=?", (old,))
+    await repo.set_state(db, s.id, SearchState.PAUSED)
+    await watcher.run()
+    await repo.set_state(db, s.id, SearchState.ACTIVE)
+    await watcher.set_paused(False)
+    await watcher.run()
+    assert notifier.texts == []
+    await repo.kv_set(db, resumed_at=old)
+    await watcher.run()
+    assert "12 hours" in notifier.texts[0]
+
+
+async def test_pause_stops_collecting_and_sending(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    await watcher.set_paused(True)
+    assert (await watcher.run()).outcome == "skipped"
+    assert site.requests == [] and notifier.attempts == 0
+    await watcher.set_paused(False)
+    assert (await watcher.run()).outcome == "ok"
+
+
+async def test_only_one_run_at_a_time(db, site, watcher):
+    await add(db)
+    site.pages["kommode"] = [[ad(1)]]
+    gate = asyncio.Event()
+
+    async def wait(_):
+        await gate.wait()
+    site.hook = wait
+    assert await watcher.run_now()
+    while not site.requests:
+        await asyncio.sleep(0)
+    assert not await watcher.run_now() and await watcher.run() is None
+    gate.set()
+
+
+async def test_run_timeout_is_recorded(db, site, watcher):
+    await add(db)
+    c = SETTINGS.collector.model_copy(update={"run_timeout_seconds": 0.01})
+    watcher.settings = SETTINGS.model_copy(update={"collector": c})
+
+    async def hang(_):
+        await asyncio.sleep(5)
+    site.hook = hang
+    s = await watcher.run()
+    assert (s.outcome, s.error) == ("error", "run timed out")
+    assert (await repo.last_run(db))["outcome"] == "error"
+
+
+async def test_dry_run_changes_nothing(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [page(1000)]
+    [(_, ads, s)] = await watcher.dry_run()
+    assert len(ads) == 10 and s.new_ads == 10 and notifier.attempts == 0
+    for table in ("ads", "ad_matches", "notifications", "runs"):
+        assert await db.scalar(f"SELECT COUNT(*) FROM {table}") == 0
+    assert not (await repo.get_search(db, 1)).first_run_done
+
+
+def test_date_only_ads_on_the_cutoff_day_count_as_new():
+    cutoff = repo.now_utc().astimezone(BERLIN).replace(hour=14)
+    midnight = cutoff.replace(hour=0, minute=0, second=0, microsecond=0)
+    a = replace(ad(1), posted_at=midnight, posted_date_only=True)
+    assert not is_old(a, cutoff)
+    assert is_old(replace(a, posted_at=midnight - timedelta(days=1)), cutoff)

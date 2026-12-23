@@ -1,0 +1,115 @@
+# Kleinanzeigen Watcher
+
+An unattended service that checks saved kleinanzeigen.de searches every 15 minutes, applies fixed rules, and sends matching ads to the owner's private Telegram chat. Python 3.12, SQLite, one Docker container. No AI, no login, no web interface, no HTTP API.
+
+It is **live**: the container on this PC messages a real person. Treat commands here as production commands.
+
+Overview for people, and for chats without access to this folder: the Claude Doc "Kleinanzeigen Watcher", <https://claude.ai/artifact/Wk5mV4Ys3p9bBy5kdoWR1e>.
+
+## Keep the documentation current
+
+Updating the documentation is part of every change, not a follow-up. The owner wants any chat to be able to understand and use this automation from these files.
+
+| If you change | Update |
+| --- | --- |
+| Commands, buttons, rules, alerts, settings | `README.md`, this file, the Claude Doc |
+| CLI, database schema, status values, log fields, file locations | This file, the Claude Doc |
+| Docker, install, backup, restore | `docs/deployment.md`, `docs/move-to-linux.md`, this file and the Claude Doc if their commands change |
+| Anything learned about the site's pages or links | `docs/site-check.md`, `docs/link-filters.md` |
+| An open item is settled, or a new one appears | "Open items" in the Claude Doc; for V1.1, V1.2 and V2 plans, the spec too |
+
+For the Claude Doc, use the Claude Docs connector: read it first, edit only what changed, set the date under the title, and add a row to its change log. If the connector is missing, say so in your answer, so the owner knows the doc is behind. Nothing syncs it automatically.
+
+If documents disagree, trust the code, then this file and `README.md`, then the Claude Doc. The spec (`Kleinanzeigen Watcher – Spec v1.md`) is the original V1 plan and is not kept in step with the code. Its "V1.1" and "V1.2" sections and V2 backlog are the current plan for later versions: add new ideas there.
+
+## Rules
+
+- **Keep the load on the site low.** Do not raise the rate, add parallel requests, log in, or work around a block or captcha. The README says why.
+- **Live requests to the site only when needed.** Tests are offline. `search add`, `collect` and `collect --dry-run` all fetch real pages.
+- **One running copy.** Two services with the same bot token break each other, also across machines.
+- **Never print, log or commit `.env`.** It holds the bot token and chat ID.
+- **Do not write to the live database by hand.** Use the bot or the CLI, because criteria changes must also write a version row.
+- **`docker compose down -v` deletes the database.** Never run it without the owner's explicit yes.
+- **Ask before anything that messages the owner or changes their searches**, unless they asked for it.
+
+## Using it from a chat
+
+Run these in the project folder. In Git Bash, `docker` may need `export PATH="$PATH:/c/Program Files/Docker/Docker/resources/bin"`, and commands with `/backups/...` arguments need `MSYS_NO_PATHCONV=1`.
+
+| Task | Command |
+| --- | --- |
+| Is it running? | `docker compose ps` |
+| Recent log | `docker compose logs --tail 50 watcher` |
+| List searches | `docker compose exec -T watcher python -m watcher search list` |
+| Add a search | `docker compose exec -T watcher python -m watcher search add "<link>" --name "<name>" [--min-price N] [--max-price N] [--starter 10-50]` |
+| Back up now | `docker compose exec -T watcher python -m watcher backup` |
+| Apply `config/settings.yaml` | `docker compose restart` |
+| Apply `.env` | `docker compose up -d --force-recreate` |
+| Deploy a code change | `docker compose up -d --build` |
+| Restore | See `docs/deployment.md`; the service must be stopped |
+
+- `search add` checks the link with one live request. The next scheduled run then sends a header and up to `--starter` cards (default 25). A price range in the link becomes the price rule; the flags override it.
+- The CLI cannot edit, pause, archive or export a search, or start a run in the service. The owner does that in Telegram: `/searches`, `/pause`, `/export`, `/run`.
+- Do not run `collect` in the container while the service is up. The two do not share a lock or the pause between requests.
+- **`.venv\Scripts\python -m watcher ...` uses the development database `data/watcher.db`, not the live one**, which is in the Docker volume.
+- CLI errors go to stderr with exit code 1.
+
+Read the live database, read-only:
+
+```powershell
+docker compose exec -T watcher python -c "import sqlite3; c=sqlite3.connect('file:/data/watcher.db?mode=ro', uri=True); [print(r) for r in c.execute('SELECT id, started_at, outcome, new_ads, notified, error FROM runs ORDER BY id DESC LIMIT 10')]"
+```
+
+## Database
+
+Schema: `watcher/storage/migrations/001_init.sql`. Times are UTC ISO strings.
+
+| Table | Holds |
+| --- | --- |
+| `searches` | Current criteria and state (`active`, `paused`, `archived`) |
+| `search_versions` | Every version of the criteria as JSON; `changed_by` = `add`, `edit`, `replace_link`, `restore` |
+| `ads` | What the listing says, once per ad |
+| `ad_matches` | What each search decided about each ad |
+| `runs` | One row per run; `outcome` = `ok`, `blocked`, `error`, `skipped` |
+| `notifications` | Outbox: `match`, `header`, `alert`; `state` = `queued`, `sent`, `failed` |
+| `feedback` | 👍/👎 as `up`/`down`; the latest row per ad counts |
+| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at` |
+
+`ad_matches.status`: `new` (being judged), `rejected_rule` (see `reject_rule`, `reject_detail`), `seen_baseline` (already online when the search started, never sent), `duplicate` (another search already sent it), `notify_queued`, `notified`, `notify_failed`.
+
+To change the schema, add `002_<name>.sql` to the migrations folder. It is applied at start. Never edit `001_init.sql`.
+
+## Code
+
+Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py` (fetch, parse, judge, store) → `notify/sender.py` (send what is queued) → `health.py` (backoff, alerts).
+
+| File | Role |
+| --- | --- |
+| `watcher/collector/parse.py` | Every selector and all knowledge of the site's HTML |
+| `watcher/collector/links.py` | Reads and rewrites search links; the link grammar is in `docs/link-filters.md` |
+| `watcher/collector/fetch.py` | HTTP, the 3–8 s gap, host check on every redirect |
+| `watcher/collector/preview.py` | Checks a link before it is saved |
+| `watcher/rules.py` | Rules as pure functions; the first reject wins |
+| `watcher/storage/repo.py` | Every query; `db.py` has the connection and `db.tx()` |
+| `watcher/notify/base.py` | `Notifier`, the interface for another messenger |
+| `watcher/notify/bot.py`, `searches.py`, `cards.py` | Commands, dialogs, message texts |
+| `watcher/main.py`, `__main__.py` | Service start and stop; CLI |
+
+Next version, V1.1, not built yet: the search builder (`docs/search-builder.md`) and a faster resend (spec, "V1.1"). Nothing else belongs in it. `watcher/collector/towns_nrw.json` is for the search builder and is not used yet.
+
+Things that must stay true:
+
+- All writes go through `db.tx()`. One search's results are stored completely or not at all.
+- An ad gets at most one card, enforced by `UNIQUE (ad_id, kind)` in `notifications`.
+- Changing a link or radius, or restoring a search, sets `baseline_before`, so old ads are not sent as new.
+- A page without ads and without the site's "no results" marker counts as a block, not as zero results.
+- Network errors do not use up a message's 3 attempts. It stays queued for the next run.
+- `httpx` logging stays at WARNING, because Telegram request URLs contain the token.
+
+## Tests
+
+```powershell
+.venv\Scripts\python -m pytest -n 4
+```
+
+Offline, against `tests/fixtures/`: hand-made pages named `synthetic_*`. Real saved pages (`kommode_*`) are not in this repository, because they contain other people's ads. Run them before every deploy. If the site's markup changes, save a new page there and fix `parse.py`.

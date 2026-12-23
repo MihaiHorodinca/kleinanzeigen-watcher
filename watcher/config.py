@@ -1,0 +1,119 @@
+"""Settings from YAML, secrets from the environment or .env. Fails loudly on typos."""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import yaml
+from dotenv import load_dotenv
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+class ConfigError(Exception):
+    pass
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Schedule(_Strict):
+    interval_minutes: int = Field(15, ge=5)
+    jitter_seconds: int = Field(120, ge=0)
+    maintenance_time: str = "03:30"
+
+    @field_validator("maintenance_time")
+    @classmethod
+    def _time(cls, v: str) -> str:
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+            raise ValueError("must be HH:MM, in quotes")
+        return v
+
+    @model_validator(mode="after")
+    def _jitter(self):
+        if self.jitter_seconds >= self.interval_minutes * 60:
+            raise ValueError("jitter_seconds must be shorter than the interval")
+        return self
+
+
+class Collector(_Strict):
+    max_pages: int = Field(3, ge=1, le=5)
+    min_delay_seconds: float = Field(3, ge=1)
+    max_delay_seconds: float = Field(8, ge=1)
+    run_timeout_seconds: float = Field(300, gt=0)
+
+    @model_validator(mode="after")
+    def _delays(self):
+        if self.max_delay_seconds < self.min_delay_seconds:
+            raise ValueError("max_delay_seconds is below min_delay_seconds")
+        return self
+
+
+class SearchDefaults(_Strict):
+    initial_lookback: int = Field(25, ge=10, le=50)
+    allow_vb_without_price: bool = True
+    allow_free: bool = True
+
+
+class GlobalRules(_Strict):
+    block_title_words: list[str] = []
+    skip_wanted_ads: bool = True
+
+
+class Settings(_Strict):
+    schedule: Schedule = Schedule()
+    collector: Collector = Collector()
+    search_defaults: SearchDefaults = SearchDefaults()
+    global_rules: GlobalRules = GlobalRules()
+
+
+@dataclass(frozen=True)
+class Secrets:
+    bot_token: SecretStr
+    chat_id: int
+
+
+@dataclass(frozen=True)
+class Paths:
+    config: Path
+    data: Path
+    logs: Path
+    backups: Path
+
+    @property
+    def db(self) -> Path:
+        return self.data / "watcher.db"
+
+
+def load_paths() -> Paths:
+    env = os.environ.get
+    return Paths(
+        config=Path(env("WATCHER_CONFIG", "config/settings.yaml")),
+        data=Path(env("WATCHER_DATA_DIR", "data")),
+        logs=Path(env("WATCHER_LOG_DIR", "logs")),
+        backups=Path(env("WATCHER_BACKUP_DIR", "backups")),
+    )
+
+
+def load_settings(path: Path) -> Settings:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return Settings.model_validate(raw)
+    except (OSError, yaml.YAMLError, ValueError) as e:
+        raise ConfigError(f"{path}: {e}") from e
+
+
+def load_secrets(env_file: Path = Path(".env")) -> Secrets:
+    load_dotenv(env_file)
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not re.fullmatch(r"\d+:[\w-]+", token):
+        raise ConfigError("TELEGRAM_BOT_TOKEN is missing or malformed (see .env.example)")
+    if not re.fullmatch(r"\d+", chat):
+        raise ConfigError("TELEGRAM_CHAT_ID must be your private chat's number (see .env.example)")
+    return Secrets(SecretStr(token), int(chat))
