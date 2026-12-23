@@ -106,11 +106,13 @@ Things that must stay true:
 - Network errors do not use up a message's 3 attempts. It stays queued for the next run.
 - `httpx` logging stays at WARNING, because Telegram request URLs contain the token.
 
-## Commits and the public copy
+## Commits and the public repository
+
+`origin` is public: <https://github.com/MihaiHorodinca/kleinanzeigen-watcher>.
 
 - **Every commit must be fit to publish.** No real ads (texts, numbers, photo links, shop names), no private people's names or email addresses, nothing from `.env`. This repository is set to commit with the GitHub no-reply address.
-- **Do not push this repository.** Its files are clean, but commits before 2026-12-23's clean-up still hold real ads and the owner's email address.
-- The public version is <https://github.com/MihaiHorodinca/kleinanzeigen-watcher>, with its own history, in `C:\Users\Mihai\Projects\kleinanzeigen-watcher-public`. To update it, when the owner asks: copy all tracked files over, run the tests there, commit and push.
+- **Push only when the owner asks**, and only the branch they mean.
+- The history from before 2026-12-23 was replaced because it held real ads and an email address. Never merge, restore or push commits from it. The owner has a backup outside this folder.
 
 ## Tests
 
