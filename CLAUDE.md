@@ -129,3 +129,17 @@ Things that must stay true:
 ```
 
 Offline, against `tests/fixtures/`: saved pages named `kommode_*` (the site's real markup with made-up ads) and hand-made ones named `synthetic_*`. Run them before every deploy. If the site's markup changes, save a new page there, replace its ads and visit IDs with made-up data before committing, and fix `parse.py`.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs are GitHub issues in this public repo, so the commit rule above applies to them too. The plan for later versions stays in the spec; issues hold the work cut from it. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root, created when first needed. See `docs/agents/domain.md`.
