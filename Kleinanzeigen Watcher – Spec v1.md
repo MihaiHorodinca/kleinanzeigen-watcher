@@ -511,7 +511,15 @@ Rough cost for 250 ads a day with four photos each (about 7,000 tokens in, 400 o
 - It receives the ad's text and photos, the taste notes and past ratings, never the home address or names.
 - Taste notes: Claude drafts them from the ratings and a few questions; the owner edits them through a form in Discord. They are stored in the private database.
 
-**Open, round 3:** what the card shows; how a bargain is recognised; what happens when the AI fails or the limit is reached; how it learns from new ratings; wishes per search.
+**Decided, round 3 (2026-12-30)**
+
+- The card gets one line under the title: a score from 0 to 10 and one sentence why, warnings included.
+- 💰 marks an ad whose price looks clearly too low, estimated from photos, text and brand without looking up prices. A bargain notifies even with a low score.
+- When the AI fails, refuses a photo or the monthly limit is reached, the ad arrives as usual, without a score. One alert after five failures in a row, one when the limit is reached.
+- The taste description is written once and changed only by hand. The AI gets no past ratings with an ad, because they are mostly from other categories, and suggests no changes. This replaces "past ratings" in round 2.
+- Each search has one optional text field with its own wishes. The AI gets it with every ad of that search.
+
+**Open:** whether the "Why?" button is still worth building now that ratings don't teach the AI; the taste description itself.
 
 DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start/pricing) on 2026-12-30, not tried yet:
 
