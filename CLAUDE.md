@@ -94,7 +94,7 @@ Schema: `watcher/storage/migrations/`. Times are UTC ISO strings.
 | `notifications` | Outbox: `match`, `header`, `alert`; `state` = `queued`, `sent`, `failed`, `dropped` (deleted, or rejected after its page was read). Texts are plain, the bot escapes them. `telegram_msg_id` is the message ID, also for Discord |
 | `feedback` | `love`, `like`, `pass`, `never`; the latest row per ad counts. `reasons_json` and `note` come from "Why?". `user_id` is the Discord user, null for ratings from Telegram. Until 2026-12-30 there were only 👍 (now `like`) and 👎 (now `pass`) |
 | `scores` | The AI's score, reason, bargain mark and tokens, at most one row per ad |
-| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at`; Discord IDs: `discord_category`, `discord_archive`, `discord_control`, `discord_panel`; AI: `taste`, `ai_spent_<year-month>` in dollars |
+| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at`; Discord IDs: `discord_category`, `discord_archive`, `discord_control`, `discord_panel`; AI: `taste`, `ai_spent_<year-month>` in dollars; `streak` (JSON, see `watcher/streak.py`), `last_backup` |
 
 `ad_matches.status`: `new` (being judged), `rejected_rule` (see `reject_rule`, `reject_detail`), `seen_baseline` (already online when the search started, never sent), `duplicate` (another search already sent it), `notify_queued`, `notified`, `notify_failed`, `gone` (deleted before its card was sent).
 
@@ -113,6 +113,7 @@ Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py
 | `watcher/collector/check.py` | Loads a page for the search builder and compares what was applied with what was asked |
 | `watcher/collector/details.py` | Loads an ad's own page: deleted, blocked, failed or fine |
 | `watcher/distance.py` | Close, medium, far |
+| `watcher/streak.py` | The streak without trouble, its milestones, and the message after an outage |
 | `watcher/scorer.py` | The AI reviewer: prompt, DeepSeek request, checks, spending, its alerts |
 | `watcher/collector/towns.py`, `towns_nrw.json` | Town names and numbers |
 | `watcher/rules.py` | Rules as pure functions; the first reject wins |
@@ -136,6 +137,7 @@ Things that must stay true:
 - The search builder saves only what a loaded page confirmed (`check.differences`), or a link that `preview` accepted. `Draft.shown` always belongs to `Draft.query`.
 - An ad never waits for the AI: whatever goes wrong in `Scorer.review`, the card goes out without a score.
 - Ad texts are untrusted. The AI only returns a number, a sentence and a price estimate, and code decides what happens with them.
+- Trouble has one meaning (`GLOSSARY.md`). Whatever new failure counts as trouble must call `Watcher._trouble`.
 - The bot asks for no permission to read messages, and reacts only to buttons and forms.
 - Buttons on cards and on the panel are found by their ID (`DiscordBot.on_interaction`), so they work after a restart. Cards go through `cards.fixed`, or the library keeps every one in memory.
 - Only HTTP 400 counts as a rejected message. With a missing permission or channel, ads wait in the queue.

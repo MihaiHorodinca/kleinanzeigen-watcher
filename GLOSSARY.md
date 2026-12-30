@@ -44,6 +44,22 @@ _Avoid_: Feed, topic
 The one message that shows the watcher's state and all searches, and from which people operate it.
 _Avoid_: Menu, dashboard
 
+**Status page**:
+What the watcher tells one person about its last 7 days: health, AI and searches.
+_Avoid_: Dashboard, report
+
+**Outage**:
+A stretch without a successful check, long enough that several were missed. A pause is not an outage.
+_Avoid_: Downtime, gap
+
+**Trouble**:
+What ends a streak: an outage, a block, a crash, or an ad that could not be delivered.
+_Avoid_: Error (one failed check is an error, but no trouble)
+
+**Streak**:
+The time since the last trouble.
+_Avoid_: Uptime
+
 **Rating**:
 A person's judgement of an ad: love, like, pass or never. It is shared: the latest one counts for everybody.
 _Avoid_: Vote, reaction, score

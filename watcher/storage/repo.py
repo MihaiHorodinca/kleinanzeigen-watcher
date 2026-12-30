@@ -263,11 +263,11 @@ async def queue_alert(db: Database, alert_type: str, text: str, cooldown: timede
 
 async def queued(db: Database) -> list[Queued]:
     rows = await db.all(
-        "SELECT n.id AS nid, n.kind, n.batch, n.text, n.attempts, n.search_id, " + _AD +
+        "SELECT n.id AS nid, n.alert_type, n.kind, n.batch, n.text, n.attempts, n.search_id, " + _AD +
         " FROM notifications n LEFT JOIN ads a ON a.ad_id=n.ad_id LEFT JOIN scores s ON s.ad_id=n.ad_id "
         "WHERE n.state='queued' ORDER BY n.id")
     return [Queued(r["nid"], r["kind"], r["batch"], r["text"], r["attempts"], r["search_id"],
-                   _ad(r) if r["ad_id"] else None) for r in rows]
+                   _ad(r) if r["ad_id"] else None, silent=r["alert_type"] == "streak") for r in rows]
 
 
 async def mark_sent(db: Database, notification_id: int, msg_id: int) -> None:
@@ -279,16 +279,20 @@ async def mark_sent(db: Database, notification_id: int, msg_id: int) -> None:
         await _match_status(conn, notification_id, MatchStatus.NOTIFIED, now)
 
 
-async def mark_send_error(db: Database, notification_id: int, error: str, *, counts: bool, max_attempts: int = 3) -> None:
-    """`counts=False` for network trouble: the message stays queued however long the outage lasts."""
+async def mark_send_error(db: Database, notification_id: int, error: str, *, counts: bool, max_attempts: int = 3) -> bool:
+    """`counts=False` for network trouble: the message stays queued however long the outage lasts.
+
+    True when that was the last attempt."""
     now = ts(now_utc())
     async with db.tx() as conn:
         await conn.execute(
             "UPDATE notifications SET attempts=attempts+?, last_error=?, "
             "state=CASE WHEN attempts+?>=? THEN 'failed' ELSE state END WHERE id=?",
             (int(counts), error[:500], int(counts), max_attempts, notification_id))
-        if await db.scalar("SELECT state FROM notifications WHERE id=?", (notification_id,)) == "failed":
+        failed = await db.scalar("SELECT state FROM notifications WHERE id=?", (notification_id,)) == "failed"
+        if failed:
             await _match_status(conn, notification_id, MatchStatus.FAILED, now)
+    return failed
 
 
 async def _match_status(conn, notification_id: int, status: MatchStatus, now: str) -> None:
@@ -408,6 +412,37 @@ async def day_counts(db: Database, since: datetime) -> dict[str, int]:
 
 async def last_new_ad_at(db: Database) -> datetime | None:
     return parse_ts(await db.scalar("SELECT MAX(created_at) FROM ad_matches WHERE status<>'seen_baseline'"))
+
+
+async def week_health(db: Database, since: datetime) -> dict[str, int]:
+    """Finished runs since then, by outcome."""
+    rows = await db.all("SELECT outcome, COUNT(*) AS n FROM runs WHERE started_at>=? AND outcome IS NOT NULL GROUP BY 1", (ts(since),))
+    return {r["outcome"]: r["n"] for r in rows}
+
+
+_RATED = "(SELECT ad_id, rating FROM feedback WHERE id IN (SELECT MAX(id) FROM feedback GROUP BY ad_id))"
+
+
+async def week_ai(db: Database, since: datetime, good_from: int) -> dict[str, int]:
+    """Of the cards sent since then: `scored`, `unscored` (once there were scores), `rated` (both), `agreed`."""
+    r = await db.one(
+        "SELECT COUNT(s.score) AS scored, "
+        "COALESCE(SUM(s.score IS NULL AND n.sent_at>=(SELECT MIN(created_at) FROM scores)), 0) AS unscored, "
+        "COALESCE(SUM(s.score IS NOT NULL AND f.rating IS NOT NULL), 0) AS rated, "
+        "COALESCE(SUM((s.score>=?)=(f.rating IN ('love','like'))), 0) AS agreed "
+        f"FROM notifications n LEFT JOIN scores s ON s.ad_id=n.ad_id LEFT JOIN {_RATED} f ON f.ad_id=n.ad_id "
+        "WHERE n.kind='match' AND n.state='sent' AND n.sent_at>=?", (good_from, ts(since)))
+    return dict(r)
+
+
+async def week_searches(db: Database, since: datetime) -> list[aiosqlite.Row]:
+    """Searches that are active or sent something: `name`, `ads`, each rating, `average`. Most ads first."""
+    return await db.all(
+        "SELECT x.name, COUNT(n.id) AS ads, AVG(s.score) AS average, "
+        + ", ".join(f"COALESCE(SUM(f.rating='{k}'), 0) AS {k}" for k in ("love", "like", "pass", "never")) +
+        " FROM searches x LEFT JOIN notifications n ON n.search_id=x.id AND n.kind='match' AND n.state='sent' AND n.sent_at>=? "
+        f"LEFT JOIN scores s ON s.ad_id=n.ad_id LEFT JOIN {_RATED} f ON f.ad_id=n.ad_id "
+        "GROUP BY x.id HAVING ads>0 OR x.state='active' ORDER BY ads DESC, x.name COLLATE NOCASE", (ts(since),))
 
 
 # ---------------------------------------------------------------- kv: paused, backoff_until, block_streak

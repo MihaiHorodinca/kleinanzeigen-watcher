@@ -9,6 +9,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import repo
 from .db import Database
 
 KEEP = 7
@@ -38,6 +39,7 @@ async def backup(db: Database, data: Path, folder: Path) -> Path:
         tmp.unlink(missing_ok=True)
     for old in existing(folder)[:-KEEP]:
         old.unlink()
+    await repo.kv_set(db, last_backup=repo.ts(repo.now_utc()))
     return target
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -80,6 +81,11 @@ class Settings(_Strict):
     search_defaults: SearchDefaults = SearchDefaults()
     global_rules: GlobalRules = GlobalRules()
     scoring: Scoring = Scoring()
+
+    @property
+    def outage(self) -> timedelta:
+        """Without a successful check for longer than this, something is wrong: three missed runs."""
+        return timedelta(minutes=3 * self.schedule.interval_minutes)
 
 
 @dataclass(frozen=True)

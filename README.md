@@ -33,6 +33,7 @@ Everyone in the server can do everything, and all share the same searches.
 | **Check now** | One check right away |
 | **Pause**, **Resume** | Stop and restart all checking and sending |
 | **Taste** | The description the AI reviewer judges by |
+| **Status** | The last 7 days, visible only to you: checks and errors, last backup, AI cost, how often the AI agrees with your ratings, and each search's ads, ratings and average score |
 
 **Ratings:** 😍 I'd contact the seller · 🙂 right style, but not this one · 😐 not for us · 🚫 never show things like this. They are shared: the latest tap counts. **Why?** appears after a rating and is optional. Ratings are only stored for now; they change neither the rules nor the scores.
 
@@ -69,6 +70,12 @@ Global settings are in `config/settings.yaml`. Restart after a change: `docker c
 ## Alerts
 
 Messages with ⚠️ in `#control` report blocks by the site, unreadable pages, 12 hours without any new ad, trouble with the AI reviewer, and internal errors. Each kind comes at most once every 6 hours. A block is reported the first time it happens; then the watcher waits 30, 60, then 120 minutes. It never tries to get around one.
+
+## The streak
+
+The control panel shows how long the watcher has run without trouble, and its record. A streak ends with an outage (no successful check for 45 minutes), a block, a crash, or an ad Discord refused. One failed check, a missing AI score or an update does not end it, and a pause stops the clock. The bot celebrates 7, 30, 100 and 365 days and new records with a silent message.
+
+After an outage it says in `#control` how long it was offline. It cannot warn you while it is off.
 
 ## The site's rules
 

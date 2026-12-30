@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Protocol
 import aiohttp
 import discord
 
+from .. import streak
 from ..config import BERLIN, Settings
 from ..distance import Point
 from ..models import AdSummary, Search, SearchState
+from ..scorer import month
 from ..storage import repo
 from ..storage.db import Database
 from . import cards
@@ -28,6 +30,7 @@ if TYPE_CHECKING:
     from ..collector.preview import Preview
 
 log = logging.getLogger(__name__)
+GOOD_FROM = 4  # a score that counts as "we would like it"; from the test on 2026-12-30 (spec, V1.2)
 RETRY_SECONDS = (5, 15, 60, 300)
 READY_SECONDS = 20  # how long a message waits for the connection before it goes back to the queue
 OLD_RATINGS = {"up": "like", "down": "pass"}  # on cards from before 2026-12-30
@@ -212,9 +215,9 @@ class DiscordBot:
             log.info("card of ad %s rejected, trying without its photos: %s", ad.ad_id, e)
             return await send(False)
 
-    async def send_text(self, search_id: int | None, text: str) -> int:
+    async def send_text(self, search_id: int | None, text: str, *, silent: bool = False) -> int:
         s = await repo.get_search(self.db, search_id) if search_id else None
-        return await self._send(s, cards.esc(cards.clip(text, 1500)))
+        return await self._send(s, cards.esc(cards.clip(text, 1500)), silent=silent)
 
     async def _send(self, s: Search | None, content: str | None = None, **kw) -> int:
         """Errors as SendError. Only a rejected message counts: with a missing permission or channel it waits."""
@@ -259,9 +262,20 @@ class DiscordBot:
         row, paused = await repo.last_run(self.db), await self.is_paused()
         status = cards.status_text(
             dict(row) if row else None, await repo.day_counts(self.db, _berlin_midnight()), paused=paused,
-            backoff_until=repo.parse_ts(await repo.kv_get(self.db, "backoff_until")), now=repo.now_utc())
+            backoff_until=repo.parse_ts(await repo.kv_get(self.db, "backoff_until")), now=repo.now_utc(),
+            streak=(await streak.load(self.db, self.settings.outage)).line(repo.now_utc(), self.settings.outage))
         searches = [(s, await self.new_this_week(s)) for s in await repo.list_searches(self.db)]
         return cards.panel_view(status, searches, paused=paused, nonce=secrets.token_hex(4))
+
+    async def _report(self) -> str:
+        """What the Status button shows."""
+        since, scoring = repo.now_utc() - timedelta(days=7), self.settings.scoring
+        good_from = scoring.silent_below or GOOD_FROM
+        return cards.report_text(
+            last_run=await repo.last_run(self.db), last_backup=repo.parse_ts(await repo.kv_get(self.db, "last_backup")),
+            runs=await repo.week_health(self.db, since), ai=await repo.week_ai(self.db, since, good_from),
+            taste=bool(await repo.kv_get(self.db, "taste")), spent=await repo.spending(self.db, month()),
+            limit=scoring.monthly_limit_usd, searches=await repo.week_searches(self.db, since))
 
     async def announce(self, s: Search) -> str:
         """Starts a new search's first run and says so."""
@@ -316,6 +330,9 @@ class DiscordBot:
                 return
             case "taste":
                 await i.response.send_modal(TasteForm(self, await repo.kv_get(self.db, "taste") or ""))
+                return
+            case "status":
+                await private(i, await self._report())
                 return
             case "open":
                 await show_search(self, i, int(i.data["values"][0]))

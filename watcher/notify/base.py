@@ -18,7 +18,7 @@ class Notifier(Protocol):
     async def send_card(self, search_id: int, ad: AdSummary) -> int:
         """Returns the message's ID, like `send_text`."""
 
-    async def send_text(self, search_id: int | None, text: str) -> int:
+    async def send_text(self, search_id: int | None, text: str, *, silent: bool = False) -> int:
         """Plain text about one search, or about the watcher itself."""
 
     async def refresh(self) -> None:

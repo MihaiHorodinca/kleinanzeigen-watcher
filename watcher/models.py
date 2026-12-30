@@ -170,6 +170,7 @@ class Queued:
     attempts: int
     search_id: int | None = None  # None for alerts
     ad: AdSummary | None = None
+    silent: bool = False
 
 
 @dataclass(slots=True)

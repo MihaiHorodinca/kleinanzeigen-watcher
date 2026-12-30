@@ -52,12 +52,13 @@ async def test_backup_rotates_and_restores(tmp_path):
     db = await Database.open(tmp_path / "data" / "watcher.db")
     await add(db)
     folder = tmp_path / "backups"
-    assert backup.is_due(folder)
+    assert backup.is_due(folder) and await repo.kv_get(db, "last_backup") is None
     folder.mkdir()
     for d in range(1, 10):
         (folder / f"watcher-2020-01-0{d}.db").touch()
     (folder / "watcher-mine.db").touch()
     made = await backup.backup(db, tmp_path / "data", folder)
+    assert await repo.kv_get(db, "last_backup")
     assert len(backup.existing(folder)) == 7 and made in backup.existing(folder)
     assert (folder / "watcher-mine.db").exists() and not backup.is_due(folder)
     await add(db, "later")

@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from . import health
+from . import health, streak
 from .collector.check import Checked, check
 from .collector.collect import Blocked, collect, store
 from .collector.details import load_ad
@@ -71,6 +71,7 @@ class Watcher:
         return task
 
     async def set_paused(self, paused: bool) -> None:
+        await streak.pause(self.db, self.settings.outage, paused)
         if paused:
             await repo.kv_set(self.db, paused="1")
         else:
@@ -98,6 +99,7 @@ class Watcher:
             await job()
         except Exception as e:
             await health.crash(self.db, name, e)
+            await self._trouble()
             await self.send_queued()
 
     async def run(self) -> RunStats | None:
@@ -106,6 +108,7 @@ class Watcher:
             log.info("run skipped, one is already going")
             return None
         async with self._collecting:
+            started = repo.now_utc()
             if await repo.kv_get(self.db, "paused"):
                 run_id = await repo.start_run(self.db, "skipped", "paused")
                 log.info("run skipped, paused", extra={"run_id": run_id})
@@ -121,6 +124,8 @@ class Watcher:
             else:
                 await self._deliver(stats)
                 await repo.finish_run(self.db, stats)
+                if stats.outcome == "ok" and await streak.good(self.db, self.settings.outage, started):
+                    await self.send_queued(resend=True)
         if self.notifier:
             await self.notifier.refresh()
         return stats
@@ -136,6 +141,7 @@ class Watcher:
         if pages.blocked:
             s.outcome, s.error = "blocked", str(pages.blocked)
             await health.blocked(self.db, s.error)
+            await self._trouble()
             s.notified += await self.send_queued()  # the alert
         elif s.outcome == "ok":
             await repo.kv_set(self.db, block_streak=None, backoff_until=None)
@@ -146,6 +152,8 @@ class Watcher:
             return 0
         async with self._sending:
             done = await flush(self.db, self.notifier, resend=resend, prepare=prepare)
+            if done.lost:
+                await self._trouble()
             if done.outage is None:
                 self._outages, self._resend_at = 0, None
             else:
@@ -185,7 +193,12 @@ class Watcher:
                                             "new": s.new_ads, "rejected": s.rejected, "error": s.error})
             run_id_var.reset(token)
         await health.after_run(self.db, s)
+        if s.outcome == "blocked":
+            await self._trouble()
         return s
+
+    async def _trouble(self) -> None:
+        await streak.trouble(self.db, self.settings.outage)
 
     async def _searches(self, s: RunStats) -> None:
         done: set[int] = set()
@@ -210,6 +223,7 @@ class Watcher:
                 except Exception as e:
                     s.outcome, s.error = "error", f"{search.name}: {type(e).__name__}"
                     await health.crash(self.db, f"Search {search.name}", e)
+                    await self._trouble()
 
     async def dry_run(self) -> list[tuple[Search, list[AdSummary], RunStats]]:
         """Full run without lasting changes: every write is rolled back."""

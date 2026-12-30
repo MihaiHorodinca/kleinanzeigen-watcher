@@ -93,7 +93,8 @@ class FakeNotifier:
         self.ads.append(ad)
         return message_id
 
-    async def send_text(self, search_id, text):
+    async def send_text(self, search_id, text, *, silent=False):
+        self.silent = silent
         return await self._send(self.texts, text)
 
     async def refresh(self):

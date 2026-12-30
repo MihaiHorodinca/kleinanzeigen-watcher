@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 import discord
@@ -14,6 +14,8 @@ from ..models import AdSummary, PriceType, Search, SearchState
 TEXT_LIMIT = 300  # characters of the description
 PHOTOS = 4  # one large, the others small below
 OPTIONS = 25  # entries Discord allows in one dropdown
+ENOUGH_RATED = 10  # before that, a percentage says nothing
+REPORT_LIMIT = 1900  # Discord takes 2,000
 LISTED = 40   # searches the panel spells out; more would not fit in one message
 RATINGS = {"love": "😍", "like": "🙂", "pass": "😐", "never": "🚫"}
 ICONS = {SearchState.ACTIVE: "🟢", SearchState.PAUSED: "⏸", SearchState.ARCHIVED: "🗄"}
@@ -138,9 +140,11 @@ def fixed(*items: ui.Item) -> ui.LayoutView:
 # ---------------------------------------------------------------- the control panel
 
 def status_text(last_run: Mapping | None, counts: Mapping[str, int], *, paused: bool,
-                backoff_until: datetime | None, now: datetime) -> str:
+                backoff_until: datetime | None, now: datetime, streak: str = "") -> str:
     """`last_run` is a row of `runs`; `counts` comes from repo.day_counts."""
     lines = ["⏸ **Paused.** Nothing is checked or sent." if paused else "▶️ **Running**"]
+    if streak:
+        lines.append(streak)
     if backoff_until and backoff_until > now:
         lines.append(f"⚠️ Kleinanzeigen blocked the watcher. Next try {ago(backoff_until)}")
     if last_run is None:
@@ -152,6 +156,31 @@ def status_text(last_run: Mapping | None, counts: Mapping[str, int], *, paused: 
             lines.append(f"Error: {esc(clip(str(last_run['error']), 300))}")
     lines.append(f"Today: {counts['new']} new · {counts['passed']} passed the rules · {counts['sent']} sent")
     return "\n".join(lines)
+
+
+def report_text(*, last_run: Mapping | None, last_backup: datetime | None, runs: Mapping[str, int], ai: Mapping[str, int],
+                taste: bool, spent: float, limit: float, searches: Iterable[Mapping]) -> str:
+    """The last 7 days. Lines instead of a table: phones wrap a table."""
+    checked = ago(datetime.fromisoformat(last_run["finished_at"] or last_run["started_at"])) if last_run else "none yet"
+    lines = [
+        "**Health** · 7 days",
+        f"Last check {checked} · last backup {ago(last_backup) if last_backup else 'not known yet'}",
+        f"{sum(runs.get(k, 0) for k in ('ok', 'error', 'blocked'))} checks · {runs.get('blocked', 0)} blocks · {runs.get('error', 0)} errors",
+        "", "**AI** · 7 days" + ("" if taste else " · off, there is no taste description"),
+        f"${spent:.2f} of ${limit:g} this month · {ai['scored']} ads scored · {ai['unscored']} without a score"]
+    if ai["rated"] >= ENOUGH_RATED:
+        lines.append(f"Agrees with you on {ai['agreed'] / ai['rated']:.0%} of {ai['rated']} rated ads")
+    else:
+        lines.append(f"Agreement with you: after {ENOUGH_RATED} rated ads with a score, now {ai['rated']}")
+    lines += ["", "**Searches** · 7 days"]
+    rows = [f"**{esc(s['name'])}** · {s['ads']} ads" + (f" · average {s['average']:.1f}" if s["average"] is not None else "")
+            + "\n" + " · ".join(f"{icon} {s[k]}" for k, icon in RATINGS.items()) for s in searches]
+    text = "\n".join(lines)
+    for n, row in enumerate(rows):
+        if len(text) + len(row) > REPORT_LIMIT:
+            return f"{text}\n… and {len(rows) - n} more"
+        text += "\n" + row
+    return text if rows else text + "\nNone yet"
 
 
 def panel_view(status: str, searches: list[tuple[Search, int]], *, paused: bool, nonce: str) -> ui.LayoutView:
@@ -175,7 +204,8 @@ def panel_view(status: str, searches: list[tuple[Search, int]], *, paused: bool,
     items.append(ui.ActionRow(
         ui.Button(label="New search", emoji="➕", custom_id="panel:new", style=discord.ButtonStyle.primary),
         ui.Button(label="Check now", emoji="🔎", custom_id="panel:run"), pause,
-        ui.Button(label="Taste", emoji="🎨", custom_id="panel:taste")))
+        ui.Button(label="Taste", emoji="🎨", custom_id="panel:taste"),
+        ui.Button(label="Status", emoji="📊", custom_id="panel:status")))
     return fixed(ui.Container(*items))
 
 

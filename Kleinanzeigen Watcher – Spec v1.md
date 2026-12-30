@@ -609,12 +609,13 @@ The owner wants a small status page inside Discord, with how long the watcher ha
 - The page covers 7 days in three blocks: health, AI, searches. Only the person who asked sees it.
 - The laptop's sleep settings stay as they are.
 
-### Plan, waiting for the owner's approval
+### Plan, approved and built on 2026-12-30
 
 - **Status page.** Health: last check, last backup, checks, blocks, errors. AI: cost this month and the limit, ads scored, ads without a score, agreement. Searches: ads, the four ratings and the average score, for every search that is active or had ads in those 7 days.
-- **Agreement.** Of the ads that have both a score and a rating: how often a score of 4 or more met 😍 or 🙂, or a lower one 😐 or 🚫. Shown from 10 such ads on.
-- **Streak.** Its start and the record are kept in `kv`, because run rows are deleted after 60 days. It begins at the first good check after the last trouble in the history, on 27 December.
-- **After an outage** the watcher says once in `#control` how long it was offline. (Open)
+- **Agreement.** Of the ads that have both a score and a rating: how often a score of 4 or more met 😍 or 🙂, or a lower one 😐 or 🚫. Shown from 10 such ads on. If `silent_below` is set, that is the cut-off instead of 4.
+- **Layout.** Two lines per search instead of a table, because phones wrap a table.
+- **Streak.** An outage counts from the last successful check, so a sleeping laptop never adds to a record. A record under a day is not celebrated. Its start and the record are kept in `kv`, because run rows are deleted after 60 days. It begins at the first good check after the last trouble in the history, on 27 December.
+- **After an outage** the watcher says once in `#control` how long it was offline, or that checks failed for that long. A block has its own alert. This replaces the alarm that was dropped; it cannot warn while the watcher is off.
 - **Done when** offline tests cover every way a streak ends or survives, a pause, the milestones and an empty history, and the numbers on the live page match the database.
 
 ## Assumptions, open decisions and V2
@@ -635,7 +636,7 @@ The owner wants a small status page inside Discord, with how long the watcher ha
 
 **V2 backlog**
 
-- Small ideas, not planned (2026-12-23): a per-search switch that requires a search word in the title; silent messages at night; a message after the watcher was offline; skipping reposted ads.
+- Small ideas, not planned (2026-12-23): a per-search switch that requires a search word in the title; silent messages at night; skipping reposted ads.
 - A plan for blocks by the site (2026-12-30): what to do if they become frequent or permanent, beyond waiting and alerting.
 - Notifications by tag, once the taste scorer runs (2026-12-30): notify only for chosen tags instead of for every ad.
 - Account actions through the logged-in home-server Chrome (dedicated profile, debug port on localhost, Playwright `connect_over_cdp`, shared lock): 💾 save to the Merkliste, ✉️ draft a German message and send it only after the owner taps Send.
