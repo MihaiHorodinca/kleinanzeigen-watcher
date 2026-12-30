@@ -482,7 +482,7 @@ Done when: a test cuts the connection during a send, and the message arrives exa
 
 ### Discussion, opened 2026-12-30
 
-The plan further down is from 2026-12-21 and is being reworked. What we know now:
+The first plan was from 2026-12-21. The facts and decisions below replaced it:
 
 | Fact | Consequence |
 | --- | --- |
@@ -519,7 +519,10 @@ Rough cost for 250 ads a day with four photos each (about 7,000 tokens in, 400 o
 - The taste description is written once and changed only by hand. The AI gets no past ratings with an ad, because they are mostly from other categories, and suggests no changes. This replaces "past ratings" in round 2.
 - Each search has one optional text field with its own wishes. The AI gets it with every ad of that search.
 
-**Open:** whether the "Why?" button is still worth building now that ratings don't teach the AI; the taste description itself.
+**Decided, last questions (2026-12-30)**
+
+- The 69 old ratings are real and serve as the first test.
+- The "Why?" button stays. Its answers are only stored for now.
 
 DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start/pricing) on 2026-12-30, not tried yet:
 
@@ -530,40 +533,35 @@ DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start
 | [JSON mode](https://api-docs.deepseek.com/guides/json_mode) has no fixed schema and can return blanks | We check every answer and retry |
 | An image can be refused by its content review | Such an ad goes out without a score |
 
-### Plan of 2026-12-21
+### Plan of 2026-12-30, waiting for the owner's approval
 
-V1.2 adds an LLM score between the rules and Telegram, so only ads that fit the owner’s taste are sent. It starts once V1 has run for a few weeks: by then the rules are tuned and the 👍/👎 data gives the scorer real examples.
+**Goal.** Every ad that passes the rules gets a taste score and one sentence on its card. After a trial, ads with a low score arrive without a notification. No ad is hidden.
 
-**Pipeline change.** Ads that pass the rules get their detail page fetched (full description, attributes such as condition and size, first full-size photo). The rules’ `block_keywords` run again on the full description, then the scorer runs. Statuses gain `scored`, `below_threshold`, `score_failed` (retried next run, max 3 tries) and `unscored_budget`.
+**Steps**
 
-**Scorer.** One Anthropic Messages API call per ad, temperature 0, `max_tokens` 300. Input: the system prompt with `config/taste.md`, up to `feedback_examples` recently rated ads, the ad’s text and attributes (description cut to 1,500 characters), and the first photo resized to 768 px. Output is strict JSON, validated with Pydantic and retried once on invalid output:
+1. **Test, before anything is built.** The owner creates the DeepSeek key. A throwaway script scores the 69 rated ads with the draft taste description. Target: at least 9 of 10 👍 land above a cut-off that leaves at least half of the 👎 below it. It also settles what the documentation doesn't: whether DeepSeek can load the photos by link, how long an answer takes, whether thinking is worth it, and the real cost. If it misses the target, we improve the description or stop here.
+2. **Build and deploy.** Score line, ratings, "Why?", taste form and wishes go live together. All ads still notify.
+3. **Trial, about a week.** The new ratings are compared with the scores. They are the fairer check, because the cut-off was chosen on the old ones.
+4. **Quiet low scores.** Only after the owner agrees to the result: ads below the cut-off are posted silently. An ad marked 💰 always notifies.
 
-```json
-{"score": 0, "reason": "one sentence, max 140 characters", "style_tags": [], "red_flags": []}
-```
+**Scoring one ad.** It happens in `_AdPages.prepare`, after the ad's page and the second check of the block words, so nothing rejected costs money. The request holds the taste description, the search's name and wishes, title, price, text, attributes and up to four photos as links. The AI first judges whether this is the kind of thing the search is for, then taste, then price. The answer is JSON with `score` (0–10), `reason` (one sentence, English, at most 140 characters) and `bargain` (true or false). It is checked, and asked for once more if it is blank or wrong. Ad texts are written by strangers: they are passed as data, and the worst a manipulated text can do is get a wrong score.
 
-Scale: 0–3 not my taste or wrong item; 4–6 plausible but ordinary; 7–8 a good match; 9–10 rare find or clearly underpriced.
+**Failures.** An ad never waits for the AI. Without a valid answer the card goes out as today and notifies. After three failures in a row, the rest of that run is not scored. Alerts: five failures in a row, and the monthly limit. A score is stored before sending, so a resend doesn't pay twice.
 
-**Config additions**
+**Card and Discord**
 
-```yaml
-scoring:
-  enabled: true
-  model: claude-haiku-5-5
-  notify_threshold: 7       # 0 = send everything that passes the rules
-  use_photo: true
-  max_calls_per_day: 400    # above it, ads are stored unscored
-  feedback_examples: 10     # 0 = no examples in the prompt
-```
+- Under the title: `**8/10** · reason`, with 💰 in front for a bargain.
+- Buttons: Open, 😍, 🙂, 😐, 🚫. After a rating, "Why?" appears below them and opens a form with a list of reasons and a text field. Buttons on older cards keep working.
+- 🚫 blocks nothing by itself. Like the other ratings, it is stored to check the AI.
+- Control panel: a "Taste" button opens the description. In a search's own menu, a "Wishes" button opens its text field.
 
-Plus `config/taste.md` (styles, materials, per-category wishes, things to avoid) and `ANTHROPIC_API_KEY` in `.env`. With `enabled: false` the pipeline behaves exactly like V1, so the scorer can be switched off without a deploy.
+**Storage, migration 004.** Table `scores` (ad, search, score, reason, bargain, model, tokens, time); `searches.wishes`; `feedback.reasons` and `feedback.note`; old ratings `up`/`down` become `like`/`pass`. The taste description is kept in `kv`.
 
-**Other changes**
+**Settings.** `DEEPSEEK_API_KEY` in `.env`; without it the watcher runs as today. In `config/settings.yaml`: `scoring` with `model: deepseek-flash`, `monthly_limit_usd: 20` and `silent_below: 0` (0 = everything notifies). Spending is counted at DeepSeek's peak price, so the limit is reached too early rather than too late. No new library: the requests go through `httpx`.
 
-- Storage: a `scores` table (score, reason, tags, flags, model, tokens) and `description`, `attributes_json`, `photo_url`, `score_attempts` columns on `ads`; image cache in `data/images/`, cleaned after 30 days.
-- Telegram: the card gains a score line, the reason and any red flags; `/status` shows LLM calls today against the budget.
-- Health: alerts for 5 scorer failures in a row and for the daily budget being reached.
-- Done when: 20 real ads scored and checked by the owner look sensible, and the scorer handles invalid JSON, API errors and missing photos without crashing.
+**Done when** the target of step 1 is met, invalid answers, outages, refused photos and the limit are covered by offline tests, a week of live cards has been compared with the ratings, and the owner has decided about step 4.
+
+**Not part of it:** learning from ratings, suggested changes to the description, tags, price look-ups, a second AI provider.
 
 ## Assumptions, open decisions and V2
 
@@ -579,13 +577,12 @@ Plus `config/taste.md` (styles, materials, per-category wishes, things to avoid)
 - [ ] Confirm the default starter batch size (25 ads).
 - [ ] Confirm the laptop’s operating system.
 - [ ] Create the bot in BotFather and put the token and chat ID in `.env`.
-- [ ] For V1.2: write `taste.md` (styles, materials, things to avoid), ideally with 5–10 links to ads you would have bought.
+- [ ] For V1.2: approve the plan, create the DeepSeek key, and correct the draft taste description.
 
 **V2 backlog**
 
 - Small ideas, not planned (2026-12-23): a per-search switch that requires a search word in the title; silent messages at night; a message after the watcher was offline; skipping reposted ads.
 - A plan for blocks by the site (2026-12-30): what to do if they become frequent or permanent, beyond waiting and alerting.
-- A place on the card where the AI reviewer can write a short comment (2026-12-30), together with the taste scorer.
 - Notifications by tag, once the taste scorer runs (2026-12-30): notify only for chosen tags instead of for every ad.
 - Account actions through the logged-in home-server Chrome (dedicated profile, debug port on localhost, Playwright `connect_over_cdp`, shared lock): 💾 save to the Merkliste, ✉️ draft a German message and send it only after the owner taps Send.
 - Session-expiry check with a Telegram ping to log in again by hand.
