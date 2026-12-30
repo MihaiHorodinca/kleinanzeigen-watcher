@@ -502,11 +502,16 @@ Rough cost for 250 ads a day with four photos each (about 7,000 tokens in, 400 o
 - One shared taste for now. Ratings record who tapped, so it can be split later.
 - It may silence ads only once it catches at least 9 of 10 ads we would rate well.
 
-**Open, round 2**
+**Decided, round 2 (2026-12-30)**
 
-- Ratings: 👍/👎 may not say enough for two people. Which reactions, whether to ask for a reason, and what counts when the two disagree.
-- Model: the owner may have DeepSeek credits. Which model is tested first, and the monthly limit.
-- How the taste notes are written and changed. They must stay out of this public repository.
+- Four ratings replace 👍/👎: 😍 love it (I'd contact the seller), 🙂 like it (right style, not this one), 😐 not for us (nothing wrong with it), 🚫 never (don't show us things like this). Old 👍 count as 🙂, old 👎 as 😐.
+- A reason is optional and must never get in the way. Nothing opens by itself: after a rating, a small "Why?" button appears on the card. It offers style, colour, material, condition, price, size, or own words.
+- One shared rating per ad: the latest tap counts, as today.
+- Model: DeepSeek's current Flash model, `deepseek-flash`, which reads photos. Tested first on the 69 rated ads. Monthly limit $20, with an alert when it is reached.
+- It receives the ad's text and photos, the taste notes and past ratings, never the home address or names.
+- Taste notes: Claude drafts them from the ratings and a few questions; the owner edits them through a form in Discord. They are stored in the private database.
+
+**Open, round 3:** what the card shows; how a bargain is recognised; what happens when the AI fails or the limit is reached; how it learns from new ratings; wishes per search.
 
 DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start/pricing) on 2026-12-30, not tried yet:
 
