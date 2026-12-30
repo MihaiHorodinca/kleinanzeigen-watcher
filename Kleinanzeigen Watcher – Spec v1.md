@@ -480,6 +480,25 @@ Done when: a test cuts the connection during a send, and the message arrives exa
 
 ## V1.2 — Taste scorer
 
+### Discussion, opened 2026-12-30
+
+The plan further down is from 2026-12-21 and is being reworked. What we know now:
+
+| Fact | Consequence |
+| --- | --- |
+| 69 rated ads: 38 👍, 31 👎, out of 621 cards | A first test set, but small. An unrated card says nothing |
+| None of the rated ads has its full text stored | A test on them uses the short text and the photos that are still online |
+| Ratings before 2026-12-30 don't say who tapped | They can't be split by person |
+| Ad pages, all photos, attributes and block words on the full text are built | That part of the old plan is done |
+| The API rejects `temperature` on current models, and they think before answering | "temperature 0, `max_tokens` 300" must go; depth is set with `effort` |
+| Up to four photos cost about 3,300 tokens per ad | Photos are most of the cost |
+
+Rough cost for 250 ads a day with four photos each (about 7,000 tokens in, 400 out; prices of 2026-12-10): Claude Haiku 5.5 about $7 a month, Claude Sonnet 5.6 about $135, Claude Opus 5.6 about $270.
+
+Open, first round: what the reviewer is for; what happens to ads it rates low; what 👍 means; whose taste counts; which model and budget; how we decide that it is good enough.
+
+### Plan of 2026-12-21
+
 V1.2 adds an LLM score between the rules and Telegram, so only ads that fit the owner’s taste are sent. It starts once V1 has run for a few weeks: by then the rules are tuned and the 👍/👎 data gives the scorer real examples.
 
 **Pipeline change.** Ads that pass the rules get their detail page fetched (full description, attributes such as condition and size, first full-size photo). The rules’ `block_keywords` run again on the full description, then the scorer runs. Statuses gain `scored`, `below_threshold`, `score_failed` (retried next run, max 3 tries) and `unscored_budget`.
