@@ -1,6 +1,6 @@
 # Kleinanzeigen Watcher
 
-Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed rules, and posts each match in a private Discord server, one channel per search. No login, no AI, no open ports.
+Checks your Kleinanzeigen searches every 15 minutes, filters new ads with fixed rules, and posts each match in a private Discord server, one channel per search. If you want, an AI reviewer rates how well each match fits your taste. No login, no open ports.
 
 - **Set up, update, back up:** [docs/deployment.md](docs/deployment.md)
 - **Move to the Linux machine:** [docs/move-to-linux.md](docs/move-to-linux.md)
@@ -22,16 +22,19 @@ Everyone in the server can do everything, and all share the same searches.
 
 | Where | What |
 | --- | --- |
-| A search's channel | One card per matching ad: price, title, district and distance, up to four photos, condition, material and size if given, and the start of the description. Buttons: **Open**, 👍 and 👎. A green edge means free. Ratings are shared: the latest tap counts. |
+| A search's channel | One card per matching ad: price, title, district and distance, up to four photos, condition, material and size if given, and the start of the description; with the AI reviewer also a score. Buttons: **Open** and the four ratings. A green edge means free. |
 | `#control` | The pinned control panel, and alerts |
 | "Archive" | Channels of archived searches. The bot never deletes a channel. |
 
 | Button on the control panel | What it does |
 | --- | --- |
 | **New search** | A form: words like `kommode`, or a Kleinanzeigen link; maximum price, place, radius |
-| **Open a search** | Rules, Filters, Pause, Archive or Restore |
+| **Open a search** | Rules, Filters, Wishes, Pause, Archive or Restore |
 | **Check now** | One check right away |
 | **Pause**, **Resume** | Stop and restart all checking and sending |
+| **Taste** | The description the AI reviewer judges by |
+
+**Ratings:** 😍 I'd contact the seller · 🙂 right style, but not this one · 😐 not for us · 🚫 never show things like this. They are shared: the latest tap counts. **Why?** appears after a rating and is optional. Ratings are only stored for now; they change neither the rules nor the scores.
 
 **Distance:** 🟢 close is up to 3 km from your home, 🟡 medium up to 7 km, 🔴 far is more, in a straight line. Your home is `HOME_LOCATION` in `.env`; the cards never show it. Without it, they show the distance from the middle of the search's place.
 
@@ -51,11 +54,21 @@ Forms and search settings are visible only to the person who opened them. They e
 - An ad that was deleted in the meantime gets no card. If its page can't be loaded, the card comes with what the results page says.
 - If Discord cannot be reached, messages are sent again after 30 seconds, 1, 2, 5 and then every 10 minutes, without asking Kleinanzeigen for anything.
 
+## The AI reviewer (optional)
+
+Each match gets a line like `8/10 · Solid teak, one scratch on top`. The score is about taste only. 💰 marks a price of at most a third of what the AI thinks such an item usually costs, from 80 € up; it is a guess, nothing is looked up.
+
+- **Turn it on:** put a DeepSeek key into `.env` as `DEEPSEEK_API_KEY` and describe your taste with **Taste** in `#control`. An empty description turns it off.
+- **Wishes** on a search add what matters only there, like "at most 80 cm wide".
+- **An ad never waits for it.** If DeepSeek fails, your credit is used up or the monthly limit is reached, ads arrive without a score, and an alert says so.
+- **Limits:** `scoring` in `config/settings.yaml` sets the monthly limit (default $20, counted at DeepSeek's highest price) and `silent_below`: lower scores then arrive without a notification, except with 💰. The default 0 silences nothing.
+- **What DeepSeek gets:** the taste description, the search's name and wishes, and the ad's text, price, attributes and photo links. Never your home or who you are.
+
 Global settings are in `config/settings.yaml`. Restart after a change: `docker compose restart`.
 
 ## Alerts
 
-Messages with ⚠️ in `#control` report blocks by the site, unreadable pages, 12 hours without any new ad, and internal errors. Each kind comes at most once every 6 hours. A block is reported the first time it happens; then the watcher waits 30, 60, then 120 minutes. It never tries to get around one.
+Messages with ⚠️ in `#control` report blocks by the site, unreadable pages, 12 hours without any new ad, trouble with the AI reviewer, and internal errors. Each kind comes at most once every 6 hours. A block is reported the first time it happens; then the watcher waits 30, 60, then 120 minutes. It never tries to get around one.
 
 ## The site's rules
 
@@ -81,6 +94,7 @@ Tests are offline. `python -m watcher --help` lists the command-line tools; `col
 | Rules | `watcher/rules.py` |
 | Database | `watcher/storage/` |
 | Discord | `watcher/notify/` |
+| AI reviewer | `watcher/scorer.py` |
 | Alerts | `watcher/health.py` |
 
 If the site changes and alerts say ads cannot be read, save a new page to `tests/fixtures/`, fix `parse.py`, and run the tests.

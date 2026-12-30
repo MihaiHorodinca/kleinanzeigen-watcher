@@ -1,6 +1,6 @@
 # Kleinanzeigen Watcher
 
-An unattended service that checks saved kleinanzeigen.de searches every 15 minutes, applies fixed rules, and posts matching ads in one private Discord server, one channel per search. Python 3.12, SQLite, one Docker container. No AI, no login, no web interface, no HTTP API.
+An unattended service that checks saved kleinanzeigen.de searches every 15 minutes, applies fixed rules, and posts matching ads in one private Discord server, one channel per search. DeepSeek scores each match against a taste description. Python 3.12, SQLite, one Docker container. No login, no web interface, no HTTP API.
 
 It is **live** on the owner's laptop, in Docker, and messages real people. A checkout on another PC is for development only. Treat commands here as production commands.
 
@@ -29,7 +29,7 @@ If documents disagree, trust the code, then this file and `README.md`, then the 
 - **Keep the load on the site low.** One page per ad that gets a card is the most the owner has accepted (2026-12-30). Do not raise the rate, add parallel requests, log in, or work around a block or captcha. The README says why.
 - **Live requests to the site only when needed.** Tests are offline. `search add`, `collect` and `collect --dry-run` all fetch real pages.
 - **One running copy.** Two services with the same bot token break each other, also across machines.
-- **Never print, log or commit `.env`.** It holds the bot token, the server ID and the owner's home coordinates (`HOME_LOCATION`). Never write the home address or its postcode anywhere in the repository.
+- **Never print, log or commit `.env`.** It holds the bot token, the server ID, the DeepSeek key and the owner's home coordinates (`HOME_LOCATION`). Never write the home address, its postcode or the owner's taste description anywhere in the repository.
 - **Do not write to the live database by hand.** Use the bot or the CLI, because criteria changes must also write a version row.
 - **`docker compose down -v` deletes the database.** Never run it without the owner's explicit yes.
 - **Ask before anything that messages the owner or changes their searches**, unless they asked for it.
@@ -44,6 +44,8 @@ Run these in the project folder. In Git Bash, `docker` may need `export PATH="$P
 | Recent log | `docker compose logs --tail 50 watcher` |
 | List searches | `docker compose exec -T watcher python -m watcher search list` |
 | Add a search | `docker compose exec -T watcher python -m watcher search add "<link>" --name "<name>" [--min-price N] [--max-price N] [--starter 10-50]` |
+| Show the taste description | `docker compose exec -T watcher python -m watcher taste show` |
+| Replace it (UTF-8 text on standard input) | `docker compose exec -T watcher python -m watcher taste set` |
 | Back up now | `docker compose exec -T watcher python -m watcher backup` |
 | Apply `config/settings.yaml` | `docker compose restart` |
 | Apply `.env` | `docker compose up -d --force-recreate` |
@@ -73,7 +75,7 @@ The live folder is on the owner's laptop, reached over Tailscale and SSH. Addres
 4. `docker compose exec -T watcher python -m watcher backup`, while the old version still runs: the new one would first upgrade the database. Then `docker compose up -d`. Build before you switch, and do not leave merged code unbuilt: `config/` is mounted live, and older code stops at a setting it does not know.
 5. Watch the log until a run ends with `"outcome": "ok"`.
 
-To go back: tag `previous` as `local`, then `docker compose up -d --no-build`.
+To go back: tag `previous` as `local`, then `docker compose up -d --no-build`. Versions before 1.2 stop at `scoring` in `config/settings.yaml`, so comment it out first.
 
 To rehearse first, run the new image beside the live one with its own volume holding a copy of a backup, a test bot, and `tests/shop.py` as the site. **Never use the live bot token for that while the Discord version is live.**
 
@@ -83,22 +85,23 @@ Schema: `watcher/storage/migrations/`. Times are UTC ISO strings.
 
 | Table | Holds |
 | --- | --- |
-| `searches` | Current criteria, state (`active`, `paused`, `archived`) and `channel_id` |
+| `searches` | Current criteria, state (`active`, `paused`, `archived`), `channel_id` and `wishes` (for the AI; not versioned) |
 | `search_versions` | Every version of the criteria as JSON; `changed_by` = `add`, `edit`, `replace_link`, `restore` |
 | `ads` | What the listing says, once per ad, and what its own page adds; `page_state` = null (not loaded), `ok`, `failed`, `gone` |
 | `ad_matches` | What each search decided about each ad |
 | `runs` | One row per run; `outcome` = `ok`, `blocked`, `error`, `skipped` |
 | `notifications` | Outbox: `match`, `header`, `alert`; `state` = `queued`, `sent`, `failed`, `dropped` (deleted, or rejected after its page was read). Texts are plain, the bot escapes them. `telegram_msg_id` is the message ID, also for Discord |
-| `feedback` | 👍/👎 as `up`/`down`; the latest row per ad counts. `user_id` is the Discord user, null for ratings from Telegram |
-| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at`; Discord IDs: `discord_category`, `discord_archive`, `discord_control`, `discord_panel` |
+| `feedback` | `love`, `like`, `pass`, `never`; the latest row per ad counts. `reasons_json` and `note` come from "Why?". `user_id` is the Discord user, null for ratings from Telegram. Until 2026-12-30 there were only 👍 (now `like`) and 👎 (now `pass`) |
+| `scores` | The AI's score, reason, bargain mark and tokens, at most one row per ad |
+| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at`; Discord IDs: `discord_category`, `discord_archive`, `discord_control`, `discord_panel`; AI: `taste`, `ai_spent_<year-month>` in dollars |
 
 `ad_matches.status`: `new` (being judged), `rejected_rule` (see `reject_rule`, `reject_detail`), `seen_baseline` (already online when the search started, never sent), `duplicate` (another search already sent it), `notify_queued`, `notified`, `notify_failed`, `gone` (deleted before its card was sent).
 
-To change the schema, add the next number, `004_<name>.sql`, to the migrations folder. It is applied at start. Never edit a file that has been live.
+To change the schema, add the next number, `005_<name>.sql`, to the migrations folder. It is applied at start. Never edit a file that has been live.
 
 ## Code
 
-Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py` (fetch, parse, judge, store) → `health.py` (backoff, alerts) → `notify/sender.py` (send what is queued; `_AdPages.prepare` first completes each ad from its own page).
+Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py` (fetch, parse, judge, store) → `health.py` (backoff, alerts) → `notify/sender.py` (send what is queued; `_AdPages.prepare` first completes each ad from its own page and has it scored).
 
 | File | Role |
 | --- | --- |
@@ -109,6 +112,7 @@ Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py
 | `watcher/collector/check.py` | Loads a page for the search builder and compares what was applied with what was asked |
 | `watcher/collector/details.py` | Loads an ad's own page: deleted, blocked, failed or fine |
 | `watcher/distance.py` | Close, medium, far |
+| `watcher/scorer.py` | The AI reviewer: prompt, DeepSeek request, checks, spending, its alerts |
 | `watcher/collector/towns.py`, `towns_nrw.json` | Town names and numbers |
 | `watcher/rules.py` | Rules as pure functions; the first reject wins |
 | `watcher/storage/repo.py` | Every query; `db.py` has the connection and `db.tx()` |
@@ -119,7 +123,7 @@ Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py
 | `watcher/notify/cards.py` | What messages look like |
 | `watcher/main.py`, `__main__.py` | Service start and stop; CLI |
 
-V1.1 (built 2026-12-23) added the search builder (`docs/search-builder.md`) and the faster resend (spec, "V1.1"). Discord replaced Telegram after that (spec, "Discord interface"; `docs/adr/0001-discord-replaces-telegram.md`). Next is V1.2, the taste scorer.
+V1.1 (built 2026-12-23) added the search builder (`docs/search-builder.md`) and the faster resend (spec, "V1.1"). Discord replaced Telegram after that (spec, "Discord interface"; `docs/adr/0001-discord-replaces-telegram.md`). V1.2 (built 2026-12-30) added the taste score, four ratings and "Why?" (spec, "V1.2"). Its trial is running: `silent_below` stays 0 until the owner has seen how scores and ratings compare.
 
 Things that must stay true:
 
@@ -129,6 +133,8 @@ Things that must stay true:
 - A page without ads and without the site's "no results" marker counts as a block, not as zero results.
 - Network errors do not use up a message's 3 attempts. It stays queued, and `Watcher._resend` retries it (`RESEND_SECONDS`) without any request to the site. A resend leaves out messages Discord has rejected before; those wait for the next run.
 - The search builder saves only what a loaded page confirmed (`check.differences`), or a link that `preview` accepted. `Draft.shown` always belongs to `Draft.query`.
+- An ad never waits for the AI: whatever goes wrong in `Scorer.review`, the card goes out without a score.
+- Ad texts are untrusted. The AI only returns a number, a sentence and a price estimate, and code decides what happens with them.
 - The bot asks for no permission to read messages, and reacts only to buttons and forms.
 - Buttons on cards and on the panel are found by their ID (`DiscordBot.on_interaction`), so they work after a restart. Cards go through `cards.fixed`, or the library keeps every one in memory.
 - Only HTTP 400 counts as a rejected message. With a missing permission or channel, ads wait in the queue.

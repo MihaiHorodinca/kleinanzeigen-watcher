@@ -45,9 +45,20 @@ The one message that shows the watcher's state and all searches, and from which 
 _Avoid_: Menu, dashboard
 
 **Rating**:
-A person's 👍 or 👎 on an ad. It is shared: the latest one counts for everybody.
+A person's judgement of an ad: love, like, pass or never. It is shared: the latest one counts for everybody.
 _Avoid_: Vote, reaction, score
 
 **Taste score**:
-The AI's judgement of how well an ad fits the group's taste. People give ratings, the AI gives scores.
+The AI's judgement, from 0 to 10, of how well an ad fits the group's taste. People give ratings, the AI gives scores.
 _Avoid_: Rating
+
+**Taste description**:
+The one text that tells the AI what the group likes and doesn't want.
+_Avoid_: Prompt, profile
+
+**Wishes**:
+What the AI should know about one search only. They win over the taste description, but reject nothing.
+_Avoid_: Rules, filters
+
+**Bargain**:
+An ad whose price is far below what such an item usually costs. Independent of the taste score.

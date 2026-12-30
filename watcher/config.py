@@ -68,11 +68,18 @@ class GlobalRules(_Strict):
     skip_wanted_ads: bool = True
 
 
+class Scoring(_Strict):
+    model: str = "deepseek-flash"
+    monthly_limit_usd: float = Field(20, ge=0)
+    silent_below: int = Field(0, ge=0, le=10)
+
+
 class Settings(_Strict):
     schedule: Schedule = Schedule()
     collector: Collector = Collector()
     search_defaults: SearchDefaults = SearchDefaults()
     global_rules: GlobalRules = GlobalRules()
+    scoring: Scoring = Scoring()
 
 
 @dataclass(frozen=True)
@@ -80,6 +87,7 @@ class Secrets:
     bot_token: SecretStr
     server_id: int
     home: tuple[float, float] | None = field(default=None, repr=False)  # for the distance on cards
+    deepseek_key: SecretStr | None = None  # without it there is no AI reviewer
 
 
 @dataclass(frozen=True)
@@ -124,4 +132,7 @@ def load_secrets(env_file: Path = Path(".env")) -> Secrets:
     m = re.fullmatch(r"(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)", home)
     if home and not m:
         raise ConfigError("HOME_LOCATION must look like 50.94,6.96, or be empty (see .env.example)")
-    return Secrets(SecretStr(token), int(server), (float(m[1]), float(m[2])) if m else None)
+    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if key and not re.fullmatch(r"sk-[\w-]+", key):
+        raise ConfigError("DEEPSEEK_API_KEY is malformed (see .env.example)")
+    return Secrets(SecretStr(token), int(server), (float(m[1]), float(m[2])) if m else None, SecretStr(key) if key else None)

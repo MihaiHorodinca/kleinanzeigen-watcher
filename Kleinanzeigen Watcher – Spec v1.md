@@ -533,7 +533,7 @@ DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start
 | [JSON mode](https://api-docs.deepseek.com/guides/json_mode) has no fixed schema and can return blanks | We check every answer and retry |
 | An image can be refused by its content review | Such an ad goes out without a score |
 
-### Plan of 2026-12-30, waiting for the owner's approval
+### Plan of 2026-12-30, approved and built the same day
 
 **Goal.** Every ad that passes the rules gets a taste score and one sentence on its card. After a trial, ads with a low score arrive without a notification. No ad is hidden.
 
@@ -561,7 +561,15 @@ DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start
 - DeepSeek loads the photos by link. An answer took about 3 seconds with one photo, about 5 with four large ones.
 - Four large photos and a long text: about 4,560 tokens in, 45 out, or $0.0007 per ad off-peak and $0.0013 at peak. For 250 ads a day that is about $5 to $10 a month, less with the smaller photo size the card uses.
 
-**Scoring one ad.** It happens in `_AdPages.prepare`, after the ad's page and the second check of the block words, so nothing rejected costs money. The request holds the taste description, the search's name and wishes, title, price, text, attributes and up to four photos as links. The AI first judges whether this is the kind of thing the search is for, then taste, then price. The answer is JSON with `score` (0–10), `reason` (one sentence, English, at most 140 characters) and `bargain` (true or false). It is checked, and asked for once more if it is blank or wrong. Ad texts are written by strangers: they are passed as data, and the worst a manipulated text can do is get a wrong score.
+**Changes while building (2026-12-30)**
+
+- 💰 is decided by code: the AI estimates the usual price, and the mark appears from 80 € up when the asked price is at most a third of it. Asked for yes or no, the AI said yes far too often; now 1 of 69.
+- The description was corrected after the first test. With it, all 38 👍 score 4 or more and 18 of 31 👎 score less.
+- DeepSeek sometimes fails to load a photo it loaded before, so such a request is repeated once.
+- An empty taste description turns the reviewer off. Used-up credit and a refused key are reported at once.
+- `scoring` is commented out in `config/settings.yaml`, so that the previous version still starts.
+
+**Scoring one ad.** It happens in `_AdPages.prepare`, after the ad's page and the second check of the block words, so nothing rejected costs money. The request holds the taste description, the search's name and wishes, title, price, text, attributes and up to four photos as links. The AI first judges whether this is the kind of thing the search is for, then taste, then price. The answer is JSON with `score` (0–10), `reason` (one sentence, English, at most 140 characters) and `usual_price_eur`. It is checked, and asked for once more if it is blank or wrong. Ad texts are written by strangers: they are passed as data, and the worst a manipulated text can do is get a wrong score.
 
 **Failures.** An ad never waits for the AI. Without a valid answer the card goes out as today and notifies. After three failures in a row, the rest of that run is not scored. Alerts: five failures in a row, and the monthly limit. A score is stored before sending, so a resend doesn't pay twice.
 
@@ -594,7 +602,7 @@ DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start
 - [ ] Confirm the default starter batch size (25 ads).
 - [ ] Confirm the laptop’s operating system.
 - [ ] Create the bot in BotFather and put the token and chat ID in `.env`.
-- [ ] For V1.2: approve the plan, create the DeepSeek key, and correct the draft taste description.
+- [ ] For V1.2: after the trial week, decide whether low scores arrive silently, and below which score.
 
 **V2 backlog**
 

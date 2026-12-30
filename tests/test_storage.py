@@ -1,5 +1,7 @@
 import sqlite3
+from contextlib import closing
 from datetime import timedelta
+from importlib.resources import files
 
 import pytest
 
@@ -71,8 +73,23 @@ async def test_backup_rotates_and_restores(tmp_path):
     assert live.with_suffix(".before-restore").exists()
 
 
+async def test_old_ratings_become_new_ones(tmp_path):
+    folder = files("watcher.storage").joinpath("migrations")
+    with closing(sqlite3.connect(tmp_path / "w.db")) as c:
+        c.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+        for n, name in enumerate(("001_init", "002_discord", "003_card"), 1):
+            [script] = [f for f in folder.iterdir() if f.name.startswith(name[:4])]
+            c.executescript(script.read_text(encoding="utf-8"))
+            c.execute("INSERT INTO schema_version VALUES (?, 'x')", (n,))
+        c.executemany("INSERT INTO feedback (ad_id,rating,created_at) VALUES (?,?,'x')", [("1", "up"), ("2", "down")])
+        c.commit()
+    db = await Database.open(tmp_path / "w.db")
+    assert [r["rating"] for r in await db.all("SELECT rating FROM feedback ORDER BY id")] == ["like", "pass"]
+    await db.close()
+
+
 async def test_reopening_does_not_migrate_twice(tmp_path):
     for _ in range(2):
         db = await Database.open(tmp_path / "w.db")
-        assert await db.scalar("SELECT COUNT(*) FROM schema_version") == 3
+        assert await db.scalar("SELECT COUNT(*) FROM schema_version") == 4
         await db.close()

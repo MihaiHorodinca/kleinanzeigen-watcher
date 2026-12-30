@@ -20,7 +20,7 @@ from ..storage.db import Database
 from . import cards
 from .base import SendError
 from .builder import Builder
-from .dialogs import BasicsForm, failed, private, show_search
+from .dialogs import BasicsForm, TasteForm, WhyForm, failed, private, show_search
 
 if TYPE_CHECKING:
     from ..collector.check import Checked
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 RETRY_SECONDS = (5, 15, 60, 300)
 READY_SECONDS = 20  # how long a message waits for the connection before it goes back to the queue
+OLD_RATINGS = {"up": "like", "down": "pass"}  # on cards from before 2026-12-30
 CATEGORY, ARCHIVE, CONTROL = "Kleinanzeigen", "Archive", "control"
 OFFLINE = (OSError, aiohttp.ClientError, asyncio.TimeoutError, discord.GatewayNotFound, discord.DiscordServerError)
 
@@ -198,9 +199,10 @@ class DiscordBot:
 
     async def send_card(self, search_id: int, ad: AdSummary) -> int:
         s = await repo.get_search(self.db, search_id)
+        silent = bool(ad.score) and ad.score.value < self.settings.scoring.silent_below and not ad.score.bargain
 
         async def send(photo: bool) -> int:
-            return await self._send(s, view=cards.card_view(ad, self._home, photo=photo))
+            return await self._send(s, view=cards.card_view(ad, self._home, photo=photo), silent=silent)
         try:
             return await send(True)
         except SendError as e:
@@ -280,8 +282,12 @@ class DiscordBot:
             return
         action = (i.data or {}).get("custom_id", "")
         try:
-            if m := re.fullmatch(r"fb:([^:]+):(up|down)", action):
-                await self._rate(i, m[1], m[2])
+            if m := re.fullmatch(r"fb:([^:]+):(love|like|pass|never|up|down)", action):
+                await self._rate(i, m[1], OLD_RATINGS.get(m[2], m[2]))
+            elif action.startswith("why:"):
+                ad_id = action.removeprefix("why:")
+                _, reasons, note = await repo.last_feedback(self.db, ad_id)
+                await i.response.send_modal(WhyForm(self, ad_id, reasons, note))
             elif action.startswith("panel:"):
                 await self._panel_tap(i, action.split(":")[1])
         except Exception as e:
@@ -292,17 +298,24 @@ class DiscordBot:
         if ad is None or not await repo.add_feedback(self.db, ad_id, rating, i.user.id):
             await private(i, "This ad is no longer stored.")
             return
+        await self.redraw(i, ad, rating)
+
+    async def redraw(self, i: discord.Interaction, ad: AdSummary, rating: str, *, explained: bool = False) -> None:
+        """The card this tap or form belongs to, with its current rating."""
         try:
-            await i.response.edit_message(view=cards.card_view(ad, self._home, rating))
+            await i.response.edit_message(view=cards.card_view(ad, self._home, rating, explained=explained))
         except discord.HTTPException as e:
             if e.status != 400 or i.response.is_done():
                 raise
-            await i.response.edit_message(view=cards.card_view(ad, self._home, rating, photo=False))
+            await i.response.edit_message(view=cards.card_view(ad, self._home, rating, explained=explained, photo=False))
 
     async def _panel_tap(self, i: discord.Interaction, action: str) -> None:
         match action:
             case "new":
                 await i.response.send_modal(BasicsForm(self))
+                return
+            case "taste":
+                await i.response.send_modal(TasteForm(self, await repo.kv_get(self.db, "taste") or ""))
                 return
             case "open":
                 await show_search(self, i, int(i.data["values"][0]))

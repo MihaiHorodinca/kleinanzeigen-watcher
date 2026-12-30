@@ -14,8 +14,8 @@ QUIET = timedelta(hours=12)
 DRIFT_SHARE = 0.2
 
 
-async def alert(db: Database, kind: str, text: str) -> None:
-    if await repo.queue_alert(db, kind, f"⚠️ {text}"):
+async def alert(db: Database, kind: str, text: str, cooldown: timedelta = timedelta(hours=6)) -> None:
+    if await repo.queue_alert(db, kind, f"⚠️ {text}", cooldown):
         log.warning("alert", extra={"alert": kind})
 
 

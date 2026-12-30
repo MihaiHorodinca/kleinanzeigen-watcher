@@ -31,6 +31,14 @@ class SearchState(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
+class Score:
+    """The AI's judgement of one ad."""
+    value: int  # 0-10, taste only
+    reason: str
+    bargain: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class AdSummary:
     ad_id: str
     url: str
@@ -53,6 +61,7 @@ class AdSummary:
     description: str = ""
     attributes: dict[str, str] = field(default_factory=dict)
     position: tuple[float, float] | None = None
+    score: Score | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +138,7 @@ class Search:
     last_new_ads: int | None = None
     created_at: datetime | None = None
     channel_id: int | None = None  # its Discord channel, once it has one
+    wishes: str = ""  # for the AI reviewer; not a rule, so not part of the versions
 
     def with_changes(self, **changes) -> Search:
         return replace(self, **changes)

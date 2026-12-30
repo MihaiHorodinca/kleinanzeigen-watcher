@@ -49,8 +49,9 @@ def text_of(view: ui.LayoutView) -> str:
 
 
 class Message:
-    def __init__(self, channel, id, content, view):
+    def __init__(self, channel, id, content, view, silent=False):
         self.channel, self.id, self.content, self.view, self.pinned = channel, id, content, view, False
+        self.silent = silent
 
     @property
     def text(self) -> str:
@@ -74,7 +75,7 @@ class Channel:
     async def send(self, content=None, *, view=None, silent=False):
         self.server.trouble(view)
         assert content is None or 0 < len(content) <= 2000
-        m = Message(self, self.server.next_id(), content, checked(view))
+        m = Message(self, self.server.next_id(), content, checked(view), silent)
         self.messages.append(m)
         return m
 

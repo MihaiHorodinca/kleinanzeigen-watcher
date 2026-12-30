@@ -7,7 +7,8 @@ import pytest
 
 from tests.fake_discord import SERVER, Tap, http_error
 from tests.helpers import SETTINGS, ad, add
-from watcher.models import MatchStatus, SearchState
+from watcher.config import Scoring
+from watcher.models import MatchStatus, Score, SearchState
 from watcher.notify import bot as bot_module
 from watcher.notify.base import SendError
 from watcher.notify.bot import DiscordBot, channel_name
@@ -107,9 +108,57 @@ async def test_ratings_are_shared_and_remember_who_tapped(phone, other, bot, ser
     await phone.tap(card, "fb:1:up")
     await other.tap(card, "fb:1:down")
     rows = await db.all("SELECT ad_id, rating, user_id FROM feedback ORDER BY id")
-    assert [tuple(r) for r in rows] == [("1", "up", 1), ("1", "down", 2)]
-    styles = [b.style.name for b in card.view.children[0].children[-1].children[1:]]
-    assert styles == ["secondary", "success"] and "Kommode 1" in card.text
+    assert [tuple(r) for r in rows] == [("1", "like", 1), ("1", "pass", 2)]  # the IDs on cards from before
+    await phone.tap(card, "fb:1:love")
+    styles = [b.style.name for b in card.view.children[0].children[-2].children[1:]]
+    assert styles == ["success", "secondary", "secondary", "secondary"] and "Kommode 1" in card.text
+
+
+async def test_a_reason_belongs_to_the_rating_it_was_given_for(phone, other, bot, server, db):
+    card = await sent_ad(db, bot, server)
+    await phone.tap(card, "fb:1:like")
+    assert not phone.text and phone.modal is None  # nothing opens by itself
+    await phone.tap(card, "why:1")
+    await phone.fill({"Because of": {"style", "price"}, "In your own words": " too dear "})
+    rating, reasons, note = await repo.last_feedback(db, "1")
+    assert (rating, set(reasons), note) == ("like", {"style", "price"}, "too dear")
+    assert "Why? ✓" in str(card.view.to_components()) and not phone.text
+    await other.tap(card, "why:1")
+    assert other.form == {"Because of": {"style", "price"}, "In your own words": "too dear"}
+    await phone.tap(card, "fb:1:never")
+    assert await repo.last_feedback(db, "1") == ("never", (), "") and "✓" not in str(card.view.to_components())
+
+
+async def test_a_rated_card_keeps_its_score(phone, bot, server, db):
+    card = await sent_ad(db, bot, server)
+    await repo.save_score(db, "1", 1, Score(7, "Nice"), "m", 1, 1)
+    await phone.tap(card, "fb:1:like")
+    assert "**7/10** · Nice" in card.text
+
+
+@pytest.mark.parametrize("below, score, silent", [
+    (0, Score(0, "x"), False), (3, Score(2, "x"), True), (3, Score(3, "x"), False), (3, Score(1, "x", True), False), (3, None, False)])
+async def test_only_low_scores_are_silent(phone, bot, server, db, below, score, silent):
+    bot.settings = SETTINGS.model_copy(update={"scoring": Scoring(silent_below=below)})
+    s = await add(db)
+    await bot.send_card(s.id, ad(1, score=score))
+    assert server.channel("kommode").messages[-1].silent is silent
+
+
+async def test_taste_and_wishes(phone, bot, server, db):
+    s = await add(db)
+    await phone.panel("Taste")
+    await phone.fill({"What the AI should know": " We like oak. "})
+    assert await repo.kv_get(db, "taste") == "We like oak." and "Saved" in phone.text
+    await phone.panel("Taste")
+    assert phone.form == {"What the AI should know": "We like oak."}
+    await phone.fill({"What the AI should know": ""})
+    assert await repo.kv_get(db, "taste") is None
+    await phone.open(s)
+    await phone.press("Wishes")
+    await phone.fill({"Wishes": "at most 80 cm"})
+    s = await repo.get_search(db, s.id)
+    assert (s.wishes, s.version) == ("at most 80 cm", 1) and "Wishes: at most 80 cm" in phone.text
 
 
 async def test_rating_a_card_whose_photo_is_rejected(phone, bot, server, db):

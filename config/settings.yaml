@@ -20,3 +20,8 @@ search_defaults:            # used when a search is added
 global_rules:
   block_title_words: [defekt, bastler, ersatzteil]
   skip_wanted_ads: true     # "Suche..." ads
+
+# scoring:                  # the AI reviewer; these are the defaults
+#   model: deepseek-flash
+#   monthly_limit_usd: 20
+#   silent_below: 0         # 0-10; lower scores arrive without a notification

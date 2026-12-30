@@ -31,6 +31,9 @@ def _parser() -> argparse.ArgumentParser:
     a.add_argument("--min-price", type=int)
     a.add_argument("--max-price", type=int)
     a.add_argument("--starter", type=int, choices=range(10, 51), metavar="10-50")
+    t = sub.add_parser("taste", help="the taste description for the AI reviewer").add_subparsers(dest="action", required=True)
+    t.add_parser("show")
+    t.add_parser("set", help="replace it with the text from standard input")
     sub.add_parser("backup", help="write a backup now")
     r = sub.add_parser("restore", help="replace the database with a backup (stop the service first)")
     r.add_argument("file", type=Path)
@@ -47,6 +50,10 @@ async def _with_db(args) -> None:
         watcher = Watcher(db, settings)
         if args.cmd == "backup":
             print(await backup.backup(db, paths.data, paths.backups))
+        elif args.cmd == "taste":
+            if args.action == "set":
+                await repo.kv_set(db, taste=sys.stdin.read().strip() or None)
+            print(await repo.kv_get(db, "taste") or "No taste description: ads are not scored.")
         elif args.cmd == "search" and args.action == "list":
             for s in await repo.list_searches(db):
                 print(f"{s.id}  {s.name}  [{s.state}] v{s.version}  {s.min_price_eur or 0}-{s.max_price_eur or '∞'} €  {s.link}")
@@ -73,7 +80,7 @@ async def _with_db(args) -> None:
 
 
 def main() -> int:
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
     args = _parser().parse_args()
     try:

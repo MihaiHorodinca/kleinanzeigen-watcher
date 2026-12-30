@@ -79,6 +79,7 @@ def test_settings_reject_typos(tmp_path):
 
 def test_secrets_are_required_and_not_printed(monkeypatch, tmp_path):
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     monkeypatch.setenv("DISCORD_SERVER_ID", "123456789012345678")
     with pytest.raises(ConfigError):
         load_secrets(tmp_path / "none")
@@ -92,6 +93,14 @@ def test_secrets_are_required_and_not_printed(monkeypatch, tmp_path):
     with pytest.raises(ConfigError):
         load_secrets(tmp_path / "none")
     monkeypatch.setenv("HOME_LOCATION", "")
+    assert secrets.deepseek_key is None
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-secret")
+    secrets = load_secrets(tmp_path / "none")
+    assert secrets.deepseek_key.get_secret_value() == "sk-secret" and "sk-secret" not in repr(secrets)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "my key")
+    with pytest.raises(ConfigError):
+        load_secrets(tmp_path / "none")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     monkeypatch.setenv("DISCORD_SERVER_ID", "my server")
     with pytest.raises(ConfigError):
         load_secrets(tmp_path / "none")

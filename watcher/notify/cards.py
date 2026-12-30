@@ -15,6 +15,7 @@ TEXT_LIMIT = 300  # characters of the description
 PHOTOS = 4  # one large, the others small below
 OPTIONS = 25  # entries Discord allows in one dropdown
 LISTED = 40   # searches the panel spells out; more would not fit in one message
+RATINGS = {"love": "😍", "like": "🙂", "pass": "😐", "never": "🚫"}
 ICONS = {SearchState.ACTIVE: "🟢", SearchState.PAUSED: "⏸", SearchState.ARCHIVED: "🗄"}
 
 
@@ -87,7 +88,10 @@ def head_text(ad: AdSummary, home: Point | None) -> str:
     else:  # from the middle of the search's own place
         far = "" if ad.distance_km is None else f"{ad.distance_km:g}".replace(".", ",") + " km"
     details = [place, far, "Versand" if ad.shipping else "", "Händler" if ad.commercial else ""]
-    return "\n".join([f"## {price_text(ad)}", f"**{esc(clip(ad.title, 200))}**", esc(" · ".join(d for d in details if d))])
+    lines = [f"## {price_text(ad)}", f"**{esc(clip(ad.title, 200))}**"]
+    if ad.score:
+        lines.append(f"{'💰 ' if ad.score.bargain else ''}**{ad.score.value}/10** · {esc(ad.score.reason)}")
+    return "\n".join([*lines, esc(" · ".join(d for d in details if d))])
 
 
 def body_text(ad: AdSummary) -> str:
@@ -96,7 +100,8 @@ def body_text(ad: AdSummary) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def card_view(ad: AdSummary, home: Point | None, rating: str | None = None, *, photo: bool = True) -> ui.LayoutView:
+def card_view(ad: AdSummary, home: Point | None, rating: str | None = None, *, explained: bool = False,
+              photo: bool = True) -> ui.LayoutView:
     """`bot.py` handles the buttons by their ID, so they still work after a restart."""
     items: list[ui.Item] = [ui.TextDisplay(head_text(ad, home))]
     if photo and (urls := photos(ad)):
@@ -110,7 +115,9 @@ def card_view(ad: AdSummary, home: Point | None, rating: str | None = None, *, p
         chosen = discord.ButtonStyle.success if rating == value else discord.ButtonStyle.secondary
         return ui.Button(emoji=icon, style=chosen, custom_id=f"fb:{ad.ad_id}:{value}")
 
-    items.append(ui.ActionRow(ui.Button(label="Open", emoji="🔗", url=ad.url), rate("up", "👍"), rate("down", "👎")))
+    items.append(ui.ActionRow(ui.Button(label="Open", emoji="🔗", url=ad.url), *(rate(k, icon) for k, icon in RATINGS.items())))
+    if rating:
+        items.append(ui.ActionRow(ui.Button(label="Why? ✓" if explained else "Why?", custom_id=f"why:{ad.ad_id}")))
     free = ad.price_type is PriceType.FREE
     return fixed(ui.Container(*items, accent_colour=discord.Colour.green() if free else None))
 
@@ -167,7 +174,8 @@ def panel_view(status: str, searches: list[tuple[Search, int]], *, paused: bool,
         else ui.Button(label="Pause", emoji="⏸", custom_id="panel:pause")
     items.append(ui.ActionRow(
         ui.Button(label="New search", emoji="➕", custom_id="panel:new", style=discord.ButtonStyle.primary),
-        ui.Button(label="Check now", emoji="🔎", custom_id="panel:run"), pause))
+        ui.Button(label="Check now", emoji="🔎", custom_id="panel:run"), pause,
+        ui.Button(label="Taste", emoji="🎨", custom_id="panel:taste")))
     return fixed(ui.Container(*items))
 
 
@@ -185,6 +193,7 @@ def search_text(s: Search, new_this_week: int) -> str:
         f"VB without a price: {on(s.allow_vb_without_price)} · Free ads: {on(s.allow_free)}",
         f"Block words ({'title and description' if s.block_in_snippet else 'title only'}): {words(s.block_words)}",
         f"Required words: {words(s.required_words)}",
+        f"Wishes: {esc(clip(s.wishes, 300)) or 'none'}",
         f"Last check: {last} · {new_this_week} new in 7 days",
     ])
 

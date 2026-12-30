@@ -1,4 +1,4 @@
-"""The forms and private messages for adding and changing searches. Only the person who opened one sees it."""
+"""The forms and private messages. Only the person who opened one sees it."""
 from __future__ import annotations
 
 import logging
@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 RADII = (5, 10, 20, 30, 50, 100, 200)
 TIMEOUT = 14 * 60  # Discord lets us change a private message for 15 minutes after the last tap
+TASTE_LIMIT = 3000
 CHECKING = "Checking…"
 FAILED = "⚠️ Something went wrong. The details are in the log."
 STYLE = discord.ButtonStyle
@@ -305,6 +306,7 @@ class SearchView(Private):
         else:
             self.button("Rules", self._rules, style=STYLE.primary)
             self.button("Filters", self._filters, style=STYLE.primary)
+            self.button("Wishes", self._wishes)
             if s.state is SearchState.PAUSED:
                 self.button("Resume", self._state(SearchState.ACTIVE, "▶️ Resumed."), emoji="▶️")
             else:
@@ -315,6 +317,9 @@ class SearchView(Private):
 
     async def _rules(self, i: discord.Interaction) -> None:
         await i.response.send_modal(RulesForm(self.bot, await repo.get_search(self.bot.db, self.search.id)))
+
+    async def _wishes(self, i: discord.Interaction) -> None:
+        await i.response.send_modal(WishesForm(self.bot, await repo.get_search(self.bot.db, self.search.id)))
 
     async def _filters(self, i: discord.Interaction) -> None:
         await checking(i)
@@ -388,6 +393,51 @@ class RulesForm(Form):
         await self.bot.refresh()
 
 
+# ---------------------------------------------------------------- the AI reviewer
+
+class WishesForm(Form):
+    def __init__(self, bot: DiscordBot, s: Search):
+        super().__init__(clip(f"Wishes for {s.name}", 45))
+        self.bot, self.search = bot, s
+        self.wishes = self.text("Wishes", s.wishes, limit=500, long=True,
+                                hint="For the AI, for example: for the hallway, at most 80 cm wide.")
+
+    async def on_submit(self, i: discord.Interaction) -> None:
+        await repo.set_wishes(self.bot.db, self.search.id, self.wishes.value.strip())
+        await show_search(self.bot, i, self.search.id, "✅ Saved. Counts for ads found from now on.")
+
+
+class TasteForm(Form):
+    def __init__(self, bot: DiscordBot, taste: str):
+        super().__init__("Our taste")
+        self.bot = bot
+        self.taste = self.text("What the AI should know", taste, limit=TASTE_LIMIT, long=True,
+                               hint="What you like, what you never want. If it is empty, ads get no score.")
+
+    async def on_submit(self, i: discord.Interaction) -> None:
+        await repo.kv_set(self.bot.db, taste=self.taste.value.strip() or None)
+        await private(i, "✅ Saved. Counts for ads found from now on.")
+
+
+class WhyForm(Form):
+    """Why an ad got its rating. Only stored for now."""
+
+    def __init__(self, bot: DiscordBot, ad_id: str, reasons: tuple[str, ...], note: str):
+        super().__init__("Why?")
+        self.bot, self.ad_id = bot, ad_id
+        self.reasons = ui.CheckboxGroup(required=False, options=[
+            discord.CheckboxGroupOption(label=label, value=key, default=key in reasons) for key, label in REASONS.items()])
+        self.add_item(ui.Label(text="Because of", component=self.reasons))
+        self.note = self.text("In your own words", note, limit=300, long=True)
+
+    async def on_submit(self, i: discord.Interaction) -> None:
+        reasons, note = tuple(self.reasons.values), self.note.value.strip()
+        await repo.explain_feedback(self.bot.db, self.ad_id, reasons, note)
+        rating, *_ = await repo.last_feedback(self.bot.db, self.ad_id)
+        await self.bot.redraw(i, await repo.card(self.bot.db, self.ad_id), rating, explained=bool(reasons or note))
+
+
+REASONS = {"style": "Style", "colour": "Colour", "material": "Material", "condition": "Condition", "price": "Price", "size": "Size"}
 SWITCHES = {
     "allow_vb_without_price": "Send VB ads without a price",
     "allow_free": "Send free ads",

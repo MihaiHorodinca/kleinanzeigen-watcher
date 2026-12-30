@@ -5,7 +5,7 @@ import pytest
 from tests.fake_discord import checked, text_of
 from tests.helpers import ad
 from watcher.distance import step
-from watcher.models import PriceType, Search, SearchState
+from watcher.models import PriceType, Score, Search, SearchState
 from watcher.notify import cards
 
 NOW = datetime(2026, 12, 23, 20, 0, tzinfo=UTC)  # 21:00 in Berlin
@@ -75,11 +75,20 @@ def test_ad_text_cannot_format_the_card_or_exceed_the_limit(filler):
 
 
 async def test_rating_buttons():
-    view = checked(cards.card_view(ad(7), None, "down"))
+    view = checked(cards.card_view(ad(7), None, "pass"))
     assert view.is_finished()  # the library must not collect hundreds of these a day
-    link, up, down = view.children[0].children[-1].children
-    assert (link.url, up.custom_id, down.custom_id) == (ad(7).url, "fb:7:up", "fb:7:down")
-    assert (up.style.name, down.style.name) == ("secondary", "success")
+    link, *ratings = view.children[0].children[-2].children
+    assert link.url == ad(7).url and [b.custom_id for b in ratings] == ["fb:7:love", "fb:7:like", "fb:7:pass", "fb:7:never"]
+    assert [b.style.name for b in ratings] == ["secondary", "secondary", "success", "secondary"]
+    [why] = view.children[0].children[-1].children
+    assert (why.custom_id, why.label) == ("why:7", "Why?")
+    assert "why:" not in str(cards.card_view(ad(7), None).to_components())  # only once it is rated
+
+
+def test_score_line():
+    text = text_of(checked(cards.card_view(full(score=Score(8, "Solid *teak*", True)), HOME)))
+    assert text.split("\n")[1:3] == ["**Kommode Eiche**", "💰 **8/10** · Solid \\*teak\\*"]
+    assert "\n**0/10** · Toy" in text_of(cards.card_view(ad(1, score=Score(0, "Toy")), None))
 
 
 def test_status():

@@ -21,6 +21,7 @@ from .models import AdSummary, MatchStatus, Queued, RunStats, Search
 from .notify.base import Notifier
 from .notify.sender import flush
 from .rules import block_words
+from .scorer import Scorer
 from .storage import repo
 from .storage.db import Database
 
@@ -28,6 +29,7 @@ log = logging.getLogger(__name__)
 run_id_var: ContextVar[int | None] = ContextVar("run_id", default=None)
 RESEND_SECONDS = (30, 60, 120, 300, 600)  # after an outage; the last one repeats
 AD_PAGE_FAILURES = 3  # in a row; then most likely the connection is down
+SCORE_FAILURES = 3  # in a row; then the rest of the run goes without scores
 MAX_SLEEP = 30  # re-check the wall clock often, so a resend is not late after the PC slept
 
 
@@ -42,8 +44,8 @@ class _Rollback(Exception):
 
 class Watcher:
     def __init__(self, db: Database, settings: Settings, notifier: Notifier | None = None,
-                 fetcher: Callable[[], HttpFetcher] | None = None):
-        self.db, self.settings, self.notifier = db, settings, notifier
+                 fetcher: Callable[[], HttpFetcher] | None = None, scorer: Scorer | None = None):
+        self.db, self.settings, self.notifier, self.scorer = db, settings, notifier, scorer
         c = settings.collector
         pacer = Pacer(c.min_delay_seconds, c.max_delay_seconds)
         self._fetcher = fetcher or (lambda: HttpFetcher(pacer))
@@ -231,16 +233,24 @@ class Watcher:
 
 
 class _AdPages:
-    """Completes one run's matches from their own pages. After a block it asks for nothing more."""
+    """Completes one run's matches from their own pages and has them scored. After a block it asks the site for nothing more."""
 
     def __init__(self, watcher: Watcher, fetcher: Fetcher, stats: RunStats):
         self.db, self.rules = watcher.db, watcher.settings.global_rules
-        self._fetcher, self._stats = fetcher, stats
+        self._fetcher, self._stats, self._scorer = fetcher, stats, watcher.scorer
         self.blocked: Blocked | None = None
-        self._failures = 0
+        self._failures = self._unscored = 0
 
     async def prepare(self, q: Queued) -> Queued | None:
-        """The match with its page, or as it is when the page can't be had. None: no card."""
+        """The match with its page and score, as far as they can be had. None: no card."""
+        q = await self._complete(q)
+        if q is None or q.ad.score or self._scorer is None or self._unscored >= SCORE_FAILURES:
+            return q
+        score = await self._scorer.review(self.db, q.ad, await repo.get_search(self.db, q.search_id))
+        self._unscored = 0 if score else self._unscored + 1
+        return replace(q, ad=replace(q.ad, score=score))
+
+    async def _complete(self, q: Queued) -> Queued | None:
         ad = q.ad
         if ad.page_state or self.blocked or self._failures >= AD_PAGE_FAILURES:
             return q

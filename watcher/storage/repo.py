@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import aiosqlite
 
-from ..models import AdPage, AdSummary, MatchStatus, NewSearch, PriceType, Queued, RunStats, Search, SearchState
+from ..models import AdPage, AdSummary, MatchStatus, NewSearch, PriceType, Queued, RunStats, Score, Search, SearchState
 from .db import Database
 
 
@@ -45,7 +45,7 @@ def _search(r: aiosqlite.Row) -> Search:
         version=r["version"], first_run_done=bool(r["first_run_done"]),
         baseline_before=parse_ts(r["baseline_before"]), zero_streak=r["zero_streak"],
         last_run_at=parse_ts(r["last_run_at"]), last_new_ads=r["last_new_ads"], channel_id=r["channel_id"],
-        created_at=parse_ts(r["created_at"]),
+        created_at=parse_ts(r["created_at"]), wishes=r["wishes"],
     )
 
 
@@ -143,6 +143,11 @@ async def set_channel(db: Database, search_id: int, channel_id: int) -> None:
         await conn.execute("UPDATE searches SET channel_id=? WHERE id=?", (channel_id, search_id))
 
 
+async def set_wishes(db: Database, search_id: int, wishes: str) -> None:
+    async with db.tx() as conn:
+        await conn.execute("UPDATE searches SET wishes=?, updated_at=? WHERE id=?", (wishes, ts(now_utc()), search_id))
+
+
 async def restore_search(db: Database, search_id: int) -> Search:
     return await update_criteria(db, search_id, "restore", rebaseline=True)
 
@@ -162,6 +167,9 @@ async def finish_search_run(conn, search_id: int, *, now: datetime, new_ads: int
 
 # ---------------------------------------------------------------- ads
 
+_AD = "a.*, s.score, s.reason, s.bargain"  # what _ad reads, with scores joined as s
+
+
 def _ad(r: aiosqlite.Row) -> AdSummary:
     return AdSummary(
         ad_id=r["ad_id"], url=r["url"], title=r["title"], price_eur=r["price_eur"],
@@ -169,7 +177,8 @@ def _ad(r: aiosqlite.Row) -> AdSummary:
         posted_at=parse_ts(r["posted_at"]), posted_date_only=bool(r["posted_date_only"]), snippet=r["snippet"],
         thumb_url=r["thumb_url"], shipping=bool(r["shipping"]), commercial=bool(r["commercial"]),
         photos=tuple(json.loads(r["photos_json"])), page_state=r["page_state"], description=r["description"],
-        attributes=json.loads(r["attributes_json"]), position=(r["lat"], r["lon"]) if r["lat"] is not None else None)
+        attributes=json.loads(r["attributes_json"]), position=(r["lat"], r["lon"]) if r["lat"] is not None else None,
+        score=Score(r["score"], r["reason"], bool(r["bargain"])) if r["score"] is not None else None)
 
 
 async def known_ids(db: Database, search_id: int, ad_ids: Iterable[str]) -> set[str]:
@@ -254,8 +263,8 @@ async def queue_alert(db: Database, alert_type: str, text: str, cooldown: timede
 
 async def queued(db: Database) -> list[Queued]:
     rows = await db.all(
-        "SELECT n.id AS nid, n.kind, n.batch, n.text, n.attempts, n.search_id, a.* "
-        "FROM notifications n LEFT JOIN ads a ON a.ad_id=n.ad_id "
+        "SELECT n.id AS nid, n.kind, n.batch, n.text, n.attempts, n.search_id, " + _AD +
+        " FROM notifications n LEFT JOIN ads a ON a.ad_id=n.ad_id LEFT JOIN scores s ON s.ad_id=n.ad_id "
         "WHERE n.state='queued' ORDER BY n.id")
     return [Queued(r["nid"], r["kind"], r["batch"], r["text"], r["attempts"], r["search_id"],
                    _ad(r) if r["ad_id"] else None) for r in rows]
@@ -291,7 +300,8 @@ async def _match_status(conn, notification_id: int, status: MatchStatus, now: st
 async def card(db: Database, ad_id: str) -> AdSummary | None:
     """The ad, if it has a card."""
     r = await db.one(
-        "SELECT a.* FROM notifications n JOIN ads a ON a.ad_id=n.ad_id WHERE n.kind='match' AND n.ad_id=?", (ad_id,))
+        f"SELECT {_AD} FROM notifications n JOIN ads a ON a.ad_id=n.ad_id LEFT JOIN scores s ON s.ad_id=n.ad_id "
+        "WHERE n.kind='match' AND n.ad_id=?", (ad_id,))
     return _ad(r) if r else None
 
 
@@ -323,6 +333,36 @@ async def add_feedback(db: Database, ad_id: str, rating: str, user_id: int) -> b
         await conn.execute("INSERT INTO feedback (ad_id,rating,user_id,created_at) VALUES (?,?,?,?)",
                            (ad_id, rating, user_id, ts(now_utc())))
     return True
+
+
+async def last_feedback(db: Database, ad_id: str) -> tuple[str, tuple[str, ...], str] | None:
+    """The rating that counts, with its reasons and note."""
+    r = await db.one("SELECT * FROM feedback WHERE ad_id=? ORDER BY id DESC LIMIT 1", (ad_id,))
+    return (r["rating"], tuple(json.loads(r["reasons_json"])), r["note"]) if r else None
+
+
+async def explain_feedback(db: Database, ad_id: str, reasons: Iterable[str], note: str) -> None:
+    async with db.tx() as conn:
+        await conn.execute("UPDATE feedback SET reasons_json=?, note=? WHERE id=(SELECT MAX(id) FROM feedback WHERE ad_id=?)",
+                           (json.dumps(list(reasons)), note, ad_id))
+
+
+# ---------------------------------------------------------------- the AI reviewer
+
+async def save_score(db: Database, ad_id: str, search_id: int, s: Score, model: str, tokens_in: int, tokens_out: int) -> None:
+    async with db.tx() as conn:
+        await conn.execute("INSERT OR REPLACE INTO scores VALUES (?,?,?,?,?,?,?,?,?)",
+                           (ad_id, search_id, s.value, s.reason, s.bargain, model, tokens_in, tokens_out, ts(now_utc())))
+
+
+async def add_spending(db: Database, month: str, dollars: float) -> None:
+    async with db.tx() as conn:
+        await conn.execute("INSERT INTO kv VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS REAL)+excluded.value",
+                           (f"ai_spent_{month}", dollars))
+
+
+async def spending(db: Database, month: str) -> float:
+    return float(await kv_get(db, f"ai_spent_{month}") or 0)
 
 
 # ---------------------------------------------------------------- runs and status

@@ -11,6 +11,7 @@ from .config import BERLIN, load_paths, load_secrets, load_settings
 from .notify.bot import DiscordBot
 from .pipeline import Watcher
 from .scheduler import Job, Scheduler
+from .scorer import Scorer
 from .storage import backup, repo
 from .storage.db import Database
 
@@ -37,7 +38,8 @@ async def serve() -> None:
     db = await Database.open(paths.db)
     try:
         await repo.close_stale_runs(db)
-        watcher = Watcher(db, settings)
+        scorer = Scorer(secrets.deepseek_key, settings.scoring) if secrets.deepseek_key else None
+        watcher = Watcher(db, settings, scorer=scorer)
         bot = DiscordBot(token, secrets.server_id, db, settings, watcher.preview, watcher.check, home=secrets.home)
         bot.controls, watcher.notifier = watcher, bot
 
