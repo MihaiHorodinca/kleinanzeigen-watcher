@@ -28,6 +28,14 @@ _Avoid_: Hit, result
 The message that shows one match. An ad gets at most one card, even if several searches match it.
 _Avoid_: Notification, post
 
+**Ad page**:
+The ad's own page on the site, with the full description, all photos and attributes.
+_Avoid_: Product page, detail page
+
+**Distance step**:
+How far an ad is from the owner's home in one word: close, medium or far.
+_Avoid_: Radius (that is a filter around a search's place)
+
 **Search channel**:
 The channel that holds the cards of exactly one search.
 _Avoid_: Feed, topic

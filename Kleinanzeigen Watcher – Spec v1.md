@@ -465,6 +465,19 @@ Done when: a test cuts the connection during a send, and the message arrives exa
 - **Typed text is ignored.** People may talk in every channel.
 - **Dropped:** commands, `/today`, `/export`, Replace link, changing the starter batch, the summary of large bursts.
 
+## Card design
+
+**Decided 2026-12-30, not built yet.** The card should let people decide "open or skip" in about two seconds on the phone.
+
+- **Order:** price in large text, title, district with distance step and "Versand" or "Händler" where they apply, photos, one line with condition, material and size, the first 300 characters of the description, buttons Open, 👍, 👎.
+- **Photos:** one large, up to three small below.
+- **Left out:** search name, "Snippet:", postcode, any time, a button for the full text (the ad itself has it).
+- **Free ads** get a green edge. A 👎 changes only the button.
+- **Distance step:** 🟢 close (up to 3 km), 🟡 medium (up to 7 km), 🔴 far, in a straight line from `HOME_LOCATION` in `.env`. It is never committed, logged or shown.
+- **Ad page:** loaded for every match, without a limit per run, 3–8 seconds apart. The owner accepted on 2026-12-30 that this roughly doubles the requests to the site. It gives the full text, all photos, attributes and coordinates (`og:latitude`, `og:longitude`).
+- **When an ad page fails:** ad deleted, no card. Another error, a card without the details. Blocked, stop all requests, wait as after any block, and alert at the first block instead of the second.
+- **Block words** also check the full description where that is switched on for the search.
+
 ## V1.2 — Taste scorer
 
 V1.2 adds an LLM score between the rules and Telegram, so only ads that fit the owner’s taste are sent. It starts once V1 has run for a few weeks: by then the rules are tuned and the 👍/👎 data gives the scorer real examples.
@@ -519,7 +532,8 @@ Plus `config/taste.md` (styles, materials, per-category wishes, things to avoid)
 **V2 backlog**
 
 - Small ideas, not planned (2026-12-23): a per-search switch that requires a search word in the title; silent messages at night; a message after the watcher was offline; skipping reposted ads.
-- A better card design (2026-12-30): the owner finds the first Discord card good enough to start with, not final.
+- A plan for blocks by the site (2026-12-30): what to do if they become frequent or permanent, beyond waiting and alerting.
+- A place on the card where the AI reviewer can write a short comment (2026-12-30), together with the taste scorer.
 - Notifications by tag, once the taste scorer runs (2026-12-30): notify only for chosen tags instead of for every ad.
 - Account actions through the logged-in home-server Chrome (dedicated profile, debug port on localhost, Playwright `connect_over_cdp`, shared lock): 💾 save to the Merkliste, ✉️ draft a German message and send it only after the owner taps Send.
 - Session-expiry check with a Telegram ping to log in again by hand.
