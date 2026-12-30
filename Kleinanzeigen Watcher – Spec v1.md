@@ -588,7 +588,7 @@ DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start
 
 **Not part of it:** learning from ratings, suggested changes to the description, tags, price look-ups, a second AI provider.
 
-## Status page and offline alarm
+## Status page
 
 ### Discussion, opened 2026-12-30
 
@@ -596,12 +596,26 @@ The owner wants a small status page inside Discord, with how long the watcher ha
 
 | Fact | Consequence |
 | --- | --- |
-| Two outages so far, 16 hours from 23 December and 72 hours from 24 December, both while the laptop slept | Nothing reported them. Only something outside the laptop can |
+| Two outages so far, 16 hours from 23 December and 72 hours from 24 December, both while the laptop slept | Nothing reported them |
 | Four checks failed, all on 24 and 27 December and all for lack of a connection | A streak that breaks on every failed check would mostly measure the Wi-Fi |
 | Run rows are deleted after 60 days | The record needs its own place |
-| [Healthchecks.io](https://healthchecks.io/pricing/) watches 20 jobs for free and is hosted in Germany | One account is enough for later projects too. Whether it can alert in Discord still has to be confirmed after signing in |
 
-Open, first round: where the streak is shown, what ends it, when it starts, what the page contains, how the alarm reaches people, and the laptop's sleep.
+**Decided, round 1 (2026-12-30)**
+
+- Only the status page in Discord. No offline alarm through an outside service, and no web dashboard.
+- The streak is one line on the control panel, always visible, with the record. Everything else is behind a **Status** button.
+- A streak ends with an outage (no successful check for 45 minutes), a block, a crash, or an ad that could not be delivered. One failed check, a missing AI score or an update does not end it. A pause stops the clock.
+- Silent messages in `#control` at 7, 30, 100 and 365 days, and when a later streak beats the record.
+- The page covers 7 days in three blocks: health, AI, searches. Only the person who asked sees it.
+- The laptop's sleep settings stay as they are.
+
+### Plan, waiting for the owner's approval
+
+- **Status page.** Health: last check, last backup, checks, blocks, errors. AI: cost this month and the limit, ads scored, ads without a score, agreement. Searches: ads, the four ratings and the average score, for every search that is active or had ads in those 7 days.
+- **Agreement.** Of the ads that have both a score and a rating: how often a score of 4 or more met 😍 or 🙂, or a lower one 😐 or 🚫. Shown from 10 such ads on.
+- **Streak.** Its start and the record are kept in `kv`, because run rows are deleted after 60 days. It begins at the first good check after the last trouble in the history, on 27 December.
+- **After an outage** the watcher says once in `#control` how long it was offline. (Open)
+- **Done when** offline tests cover every way a streak ends or survives, a pause, the milestones and an empty history, and the numbers on the live page match the database.
 
 ## Assumptions, open decisions and V2
 
