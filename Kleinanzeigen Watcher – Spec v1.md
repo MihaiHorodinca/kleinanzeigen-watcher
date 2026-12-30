@@ -588,6 +588,21 @@ DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start
 
 **Not part of it:** learning from ratings, suggested changes to the description, tags, price look-ups, a second AI provider.
 
+## Status page and offline alarm
+
+### Discussion, opened 2026-12-30
+
+The owner wants a small status page inside Discord, with how long the watcher has gone without trouble. A web dashboard was considered and set aside: it needs a login and upkeep, and on the same laptop it goes dark together with the watcher.
+
+| Fact | Consequence |
+| --- | --- |
+| Two outages so far, 16 hours from 23 December and 72 hours from 24 December, both while the laptop slept | Nothing reported them. Only something outside the laptop can |
+| Four checks failed, all on 24 and 27 December and all for lack of a connection | A streak that breaks on every failed check would mostly measure the Wi-Fi |
+| Run rows are deleted after 60 days | The record needs its own place |
+| [Healthchecks.io](https://healthchecks.io/pricing/) watches 20 jobs for free and is hosted in Germany | One account is enough for later projects too. Whether it can alert in Discord still has to be confirmed after signing in |
+
+Open, first round: where the streak is shown, what ends it, when it starts, what the page contains, how the alarm reaches people, and the laptop's sleep.
+
 ## Assumptions, open decisions and V2
 
 **Assumptions in this spec**
