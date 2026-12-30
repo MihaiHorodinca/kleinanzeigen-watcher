@@ -495,7 +495,27 @@ The plan further down is from 2026-12-21 and is being reworked. What we know now
 
 Rough cost for 250 ads a day with four photos each (about 7,000 tokens in, 400 out; prices of 2026-12-10): Claude Haiku 5.5 about $7 a month, Claude Sonnet 5.6 about $135, Claude Opus 5.6 about $270.
 
-Open, first round: what the reviewer is for; what happens to ads it rates low; what 👍 means; whose taste counts; which model and budget; how we decide that it is good enough.
+**Decided, round 1 (2026-12-30)**
+
+- The reviewer judges two things separately: does the ad fit our taste, and is it a bargain.
+- It starts with a comment on the card only, for about a week. After that, ads it rates low are posted without a notification. Nothing is hidden.
+- One shared taste for now. Ratings record who tapped, so it can be split later.
+- It may silence ads only once it catches at least 9 of 10 ads we would rate well.
+
+**Open, round 2**
+
+- Ratings: 👍/👎 may not say enough for two people. Which reactions, whether to ask for a reason, and what counts when the two disagree.
+- Model: the owner may have DeepSeek credits. Which model is tested first, and the monthly limit.
+- How the taste notes are written and changed. They must stay out of this public repository.
+
+DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start/pricing) on 2026-12-30, not tried yet:
+
+| Fact | Consequence |
+| --- | --- |
+| Only `deepseek-flash` reads images ([guide](https://api-docs.deepseek.com/guides/vision/)), up to 1,024 tokens each | `deepseek-v4-pro` is no option |
+| $0.15 in and $0.60 out per million tokens, double at 01:00–04:00 and 06:00–10:00 UTC on weekdays | About $11 a month at the volume above, $21 if everything ran at peak times |
+| [JSON mode](https://api-docs.deepseek.com/guides/json_mode) has no fixed schema and can return blanks | We check every answer and retry |
+| An image can be refused by its content review | Such an ad goes out without a score |
 
 ### Plan of 2026-12-21
 
