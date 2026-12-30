@@ -33,7 +33,7 @@ _TAIL_RADIUS = re.compile(r"(?:^|\s)(\d{1,4})\s*km$", re.IGNORECASE)
 
 
 class LinkError(ValueError):
-    """The message is shown to the owner in Telegram."""
+    """The message is shown to the person in Discord."""
 
 
 @dataclass(frozen=True)
@@ -120,17 +120,6 @@ def page_url(link: str, page: int) -> str:
     # The site puts the page after the other filters and before the search terms.
     names.insert(filters[-1] + 1 if filters else _insert_at(names, code), f"seite:{page}")
     return _join(names, code[0])
-
-
-def with_radius(link: str, km: int | None) -> str:
-    """Set the radius; None or 0 removes it."""
-    names, code = _split(urlsplit(link).path)
-    if not code["l"]:
-        raise LinkError("This search has no location, so a radius can't be set. Use Replace link.")
-    if km is not None and km < 0:
-        raise LinkError("The radius can't be negative.")
-    head = (code["k"] or "") + (code["c"] or "") + code["l"]
-    return _join(names, head + (f"r{km}" if km else "") + (code["attrs"] or ""))
 
 
 def search_terms(link: str) -> str | None:

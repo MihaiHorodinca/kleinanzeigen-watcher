@@ -1,0 +1,45 @@
+# Kleinanzeigen Watcher
+
+Watches saved searches on kleinanzeigen.de and shows matching ads to a small group of people, who rate them.
+
+## Language
+
+**Ad**:
+One listing on kleinanzeigen.de.
+_Avoid_: Listing, item, offer
+
+**Search**:
+A saved set of filters and rules that the watcher checks regularly. It is active, paused or archived.
+_Avoid_: Query, alert, subscription
+
+**Filter**:
+A condition the site applies before the watcher sees an ad, such as category, place or colour.
+_Avoid_: Rule
+
+**Rule**:
+A condition the watcher applies itself to an ad the site returned, such as the price limit or a block word.
+_Avoid_: Filter
+
+**Match**:
+An ad that passed the rules of a search.
+_Avoid_: Hit, result
+
+**Card**:
+The message that shows one match. An ad gets at most one card, even if several searches match it.
+_Avoid_: Notification, post
+
+**Search channel**:
+The channel that holds the cards of exactly one search.
+_Avoid_: Feed, topic
+
+**Control panel**:
+The one message that shows the watcher's state and all searches, and from which people operate it.
+_Avoid_: Menu, dashboard
+
+**Rating**:
+A person's 👍 or 👎 on an ad. It is shared: the latest one counts for everybody.
+_Avoid_: Vote, reaction, score
+
+**Taste score**:
+The AI's judgement of how well an ad fits the group's taste. People give ratings, the AI gives scores.
+_Avoid_: Rating

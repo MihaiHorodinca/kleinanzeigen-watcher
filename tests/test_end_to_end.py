@@ -61,13 +61,13 @@ async def test_service_starts_runs_backs_up_and_stops_cleanly(tmp_path, monkeypa
             events.append("stop")
 
     stops = []
-    monkeypatch.setattr(main, "TelegramBot", Bot)
+    monkeypatch.setattr(main, "DiscordBot", Bot)
     monkeypatch.setattr(main, "_on_stop", stops.append)
     monkeypatch.setattr(main.logs, "setup", lambda *_: None)
     for k, v in {"DATA": "data", "LOG": "logs", "BACKUP": "backups"}.items():
         monkeypatch.setenv(f"WATCHER_{k}_DIR", str(tmp_path / v))
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "1:x")
-    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "a.b.c")
+    monkeypatch.setenv("DISCORD_SERVER_ID", "123456789012345678")
 
     def finished() -> bool:
         try:

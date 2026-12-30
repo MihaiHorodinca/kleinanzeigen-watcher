@@ -56,6 +56,7 @@ class FakeNotifier:
     def __init__(self):
         self.cards: list[str] = []
         self.texts: list[str] = []
+        self.refreshed = 0
         self.fail: SendError | None = None
         self.attempts = 0
 
@@ -66,11 +67,14 @@ class FakeNotifier:
         box.append(item)
         return self.attempts
 
-    async def send_card(self, search_name, ad):
+    async def send_card(self, search_id, ad):
         return await self._send(self.cards, ad.ad_id)
 
-    async def send_text(self, html):
-        return await self._send(self.texts, html)
+    async def send_text(self, search_id, text):
+        return await self._send(self.texts, text)
+
+    async def refresh(self):
+        self.refreshed += 1
 
 
 async def add(db, key: str = "kommode", **kw):

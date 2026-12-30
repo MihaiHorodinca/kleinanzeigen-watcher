@@ -7,7 +7,6 @@ from watcher.collector.links import (
     is_allowed_url,
     page_url,
     parse_link,
-    with_radius,
 )
 
 B = "https://www.kleinanzeigen.de"
@@ -126,16 +125,6 @@ def test_page_url():
     assert page2 == f"{B}/s-koeln/sortierung:neuste/anbieter:privat/seite:2/kommode/k0l945r10"
     assert page_url(page2, 3) == page2.replace("seite:2", "seite:3")
     assert parse_link(page2).link == link
-
-
-def test_with_radius():
-    link = f"{B}/s-koeln/sortierung:neuste/kommode/k0c88l945r10+global.material:wood"
-    assert with_radius(link, 30) == link.replace("r10", "r30")
-    bare = with_radius(link, None)
-    assert bare == link.replace("r10", "")
-    assert with_radius(bare, 10) == link
-    with pytest.raises(LinkError, match="no location"):
-        with_radius(f"{B}/s-sortierung:neuste/kommode/k0", 10)
 
 
 def test_search_terms():

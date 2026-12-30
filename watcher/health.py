@@ -1,7 +1,6 @@
 """Turns run results into backoff and alerts."""
 from __future__ import annotations
 
-import html
 import logging
 from datetime import timedelta
 
@@ -16,7 +15,7 @@ DRIFT_SHARE = 0.2
 
 
 async def alert(db: Database, kind: str, text: str) -> None:
-    if await repo.queue_alert(db, kind, f"⚠️ {html.escape(text)}"):
+    if await repo.queue_alert(db, kind, f"⚠️ {text}"):
         log.warning("alert", extra={"alert": kind})
 
 

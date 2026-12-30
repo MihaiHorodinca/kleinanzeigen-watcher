@@ -1,7 +1,6 @@
 """One search, one run: fetch -> parse -> dedupe -> judge -> store."""
 from __future__ import annotations
 
-import html
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -121,7 +120,7 @@ async def store(conn, db: Database, used: Search, got: Collected, settings: Sett
 
     if first:
         await repo.queue_header(
-            conn, f"🔎 New search <b>{html.escape(search.name)}</b>: {len(passed)} of {checked} recent ads pass",
+            conn, f"🔎 New search {search.name}: {len(passed)} of {checked} recent ads pass",
             search.id, stats.run_id, now)
     queued = []
     # Starter batch newest first; later runs oldest first, so the newest ends up lowest in the chat.

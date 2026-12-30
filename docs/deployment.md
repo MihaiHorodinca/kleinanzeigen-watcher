@@ -16,38 +16,25 @@ For Linux, see [move-to-linux.md](move-to-linux.md).
 
 ## First start
 
-1. **Create the bot.** In Telegram, open a chat with `@BotFather`, send `/newbot`, and follow the steps. It gives you a token.
-2. **Open a chat with your new bot and send it any message.** A bot cannot write to you first.
-3. **Find your chat ID**, for example by sending a message to `@userinfobot`. It is a plain number.
-4. **Copy `.env.example` to `.env`** and fill in both values. Keep this file private: whoever has the token controls the bot.
+1. **Create a server** in Discord: **+** in the server list → **Create My Own** → **For me and my friends**.
+2. **Create the bot** at <https://discord.com/developers/applications>: **New Application**, then under **Bot** press **Reset Token** and copy the token. On the same page, turn **Public Bot** off, so nobody else can add it. (If Discord refuses, first set **Installation → Install Link** to **None**.) None of the "Privileged Gateway Intents" are needed.
+3. **Invite it.** Copy the **Application ID** from **General Information** into this address and open it:
+
+   ```
+   https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot&permissions=2251799813803024
+   ```
+
+   That is: view channels, send messages, embed links, attach files, read message history, manage channels, pin messages.
+4. **Copy `.env.example` to `.env`** and fill in the token and the server ID. For the ID, turn on **Settings → Advanced → Developer Mode**, then right-click the server → **Copy Server ID**. Keep this file private: whoever has the token controls the bot.
 5. **Start:**
 
    ```powershell
    docker compose up -d --build
    ```
 
-6. **Check:** send the bot `/test`. Then send it what you are looking for, like `kommode bis 50`.
+6. **Check:** the bot creates `#control` with its panel. Press **New search**.
 
-## Using it in a group
-
-The bot works in one chat only. After the switch, ads and alerts go to the group and no longer to the private chat. Searches and history stay. Buttons on old cards in the private chat stop working.
-
-1. In Telegram, create a group and add the bot and the other people.
-2. Make the bot an **admin** and turn off every optional right. Without admin it sees only commands and replies, not links or typed answers.
-3. Get the group's ID from the log of the running watcher. Send any message in the group first:
-
-   ```powershell
-   docker compose logs watcher | Select-String "Ignoring a group"
-   ```
-
-   On Linux, use `grep` instead of `Select-String`. The number starts with `-`.
-4. In `.env`, set `TELEGRAM_CHAT_ID` to that number, with the `-`. Keep the old value somewhere to switch back.
-5. Apply it with `docker compose up -d --force-recreate`, then send `/test` in the group.
-6. In `@BotFather`, send `/setjoingroups` and choose Disable, so nobody can add the bot to other groups.
-
-Everyone in the group can change searches and pause the watcher. Telegram allows a bot about 20 messages a minute in a group, so a large starter batch arrives in parts.
-
-Telegram sometimes gives a group a new ID, for example when its settings change. The bot follows by itself and posts the new ID; put it into `.env` when you can.
+Everyone you invite to the server can change searches and pause the watcher.
 
 ## Everyday commands
 
@@ -106,10 +93,10 @@ The replaced database is kept in the volume as `watcher.before-restore`. Copy `.
 
 | Problem | What to do |
 | --- | --- |
-| Container keeps restarting | `docker compose logs --tail 20`. Usually `.env` is missing a value, or `settings.yaml` has a typo; the log names it. |
-| Bot does not answer | Check the chat ID in `.env`; other chats are ignored without a reply. In a group, it must be an admin, and it ignores ordinary conversation (see "Using it in a group"). Make sure the watcher runs on only one machine. |
-| Log says "Conflict: terminated by other getUpdates request" | A second copy is running somewhere. Stop it. |
-| ⚠️ Blocked | Nothing. It waits and tries again. `/resume` tries at once. |
+| Container keeps restarting | `docker compose logs --tail 20`. Usually `.env` is missing a value or the token is wrong, or `settings.yaml` has a typo; the log names it. |
+| Bot is offline or does nothing | `docker compose logs --tail 20`. "not in the server" means the invitation or `DISCORD_SERVER_ID` is wrong. "Missing Permissions" means a permission is missing: invite it again with the address above. Ads wait until it works. |
+| A button says "This interaction failed" | On a private message: it expired, start again. On a card or the panel: the watcher is not running, or runs twice. |
+| ⚠️ Blocked | Nothing. It waits and tries again. **Pause** and then **Resume** tries at once. |
 | ⚠️ Ads could not be read | The site changed. See "Development" in the README. |
-| No matches | `/status` shows new and passed ads. If ads are new but none pass, loosen the rules in `/searches`. |
+| No matches | The control panel shows new and passed ads. If ads are new but none pass, open the search and loosen its rules. |
 | Docker does not start | Restart Windows, then run `wsl --status`. |

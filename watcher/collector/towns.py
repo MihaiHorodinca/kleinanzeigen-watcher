@@ -42,8 +42,12 @@ def find_towns(text: str) -> list[Place]:
         found = exact  # a full name must stay reachable
     if not found:
         raise ValueError("I don't know that town. Only towns in Nordrhein-Westfalen work here; "
-                         "for other places, share a link.")
+                         "for other places, use a link.")
     return found
+
+
+def same_town(text: str, name: str) -> bool:
+    return bool(_spellings(text) & _spellings(name))
 
 
 def town_name(number: int) -> str | None:

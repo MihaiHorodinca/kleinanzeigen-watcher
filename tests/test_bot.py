@@ -1,322 +1,298 @@
-"""The real Application and Bot, on top of a fake HTTP layer."""
-from __future__ import annotations
-
+"""The bot in its server: channels, sending, ratings, the control panel and the connection."""
 import asyncio
-import json
 import logging
 
+import discord
 import pytest
-from telegram import Update
-from telegram.error import InvalidToken, NetworkError, TimedOut
-from telegram.request import BaseRequest
 
-from tests.helpers import SETTINGS, ad, add
-from watcher.models import MatchStatus
+from tests.fake_discord import SERVER, Tap, http_error
+from tests.helpers import ad, add
+from watcher.models import MatchStatus, SearchState
+from watcher.notify import bot as bot_module
 from watcher.notify.base import SendError
-from watcher.notify.bot import COMMANDS, TelegramBot
+from watcher.notify.bot import channel_name
 from watcher.storage import repo
 
-TOKEN = "123:SECRET"
-CHAT = 42
 
-
-class FakeTelegram(BaseRequest):
-    """Records calls. `fail[method]` holds errors to give first: (code, description) or an exception."""
-
-    def __init__(self):
-        self.calls: list[tuple[str, dict]] = []
-        self.fail: dict[str, list] = {}
-        self.next_id = 100
-
-    read_timeout = 5
-
-    async def initialize(self):
-        pass
-
-    async def shutdown(self):
-        pass
-
-    async def do_request(self, url, method, request_data=None, **_):
-        name = url.rsplit("/", 1)[1]
-        params = dict(request_data.parameters) if request_data else {}
-        if request_data and request_data.multipart_data:
-            params["files"] = request_data.multipart_data
-        self.calls.append((name, params))
-        if self.fail.get(name):
-            error = self.fail[name].pop(0)
-            if isinstance(error, Exception):
-                raise error
-            code, text, *extra = error
-            return code, json.dumps({"ok": False, "description": text, "parameters": extra[0] if extra else {}}).encode()
-        return 200, json.dumps({"ok": True, "result": await self._result(name, params)}).encode()
-
-    async def _result(self, name, params):
-        if name == "getMe":
-            return {"id": 1, "is_bot": True, "first_name": "W", "username": "w_bot"}
-        if name == "getUpdates":
-            await asyncio.sleep(0.01)
-            return []
-        if name.startswith("send") or name == "editMessageText":
-            self.next_id += 1
-            return {"message_id": self.next_id, "date": 1, "chat": {"id": CHAT, "type": "private"}}
-        return True
-
-    def sent(self, *names: str) -> list[dict]:
-        names = names or ("sendMessage", "sendPhoto", "sendDocument", "editMessageText")
-        return [p for n, p in self.calls if n in names]
-
-
-class FakeControls:
-    def __init__(self, db):
-        self.db, self.runs, self.free = db, 0, True
-
-    async def run_now(self):
-        self.runs += self.free
-        return self.free
-
-    async def set_paused(self, paused):
-        await repo.kv_set(self.db, paused="1" if paused else None)
-
-
-class Phone:
-    """The owner's side of the chat."""
-
-    def __init__(self, bot: TelegramBot, tg: FakeTelegram):
-        self.bot, self.tg, self.n = bot, tg, 0
-
-    async def _update(self, **data):
-        self.n += 1
-        await self.bot.app.process_update(Update.de_json({"update_id": self.n, **data}, self.bot.app.bot))
-
-    async def say(self, text: str, chat: int = CHAT) -> str:
-        message = {"message_id": self.n + 1, "date": 1, "chat": {"id": chat, "type": "private"}, "text": text}
-        if text.startswith("/"):
-            message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text.split()[0])}]
-        await self._update(message=message)
-        return self.last
-
-    async def tap(self, data: str, *, chat: int | None = CHAT, message_id: int | None = None, markup=None) -> str | None:
-        """Taps a button on the bot's latest message. Returns the toast."""
-        query = {"id": "q", "from": {"id": CHAT, "is_bot": False, "first_name": "M"}, "chat_instance": "c", "data": data}
-        if chat is not None:
-            query["message"] = {"message_id": message_id or self.tg.next_id, "date": 1,
-                                "chat": {"id": chat, "type": "private"}, "text": "x"}
-            if markup:
-                query["message"]["reply_markup"] = markup.to_dict()
-        before = len(self.tg.sent("answerCallbackQuery"))
-        await self._update(callback_query=query)
-        answers = self.tg.sent("answerCallbackQuery")[before:]
-        if chat == CHAT:
-            assert len(answers) == 1, "every tap is answered once"
-            return answers[0].get("text")
-        assert not answers
-
-    @property
-    def last(self) -> str:
-        sent = self.tg.sent()
-        return (sent[-1].get("text") or "") if sent else ""
-
-    @property
-    def buttons(self) -> dict[str, str]:
-        markup = self.tg.sent()[-1].get("reply_markup") or {"inline_keyboard": []}
-        return {b["text"]: b.get("callback_data") for row in markup["inline_keyboard"] for b in row}
-
-
-async def no_preview(_):
-    raise AssertionError("unexpected preview")
-
-
-@pytest.fixture
-def tg():
-    return FakeTelegram()
-
-
-@pytest.fixture
-async def bot(db, tg):
-    b = TelegramBot(TOKEN, CHAT, db, SETTINGS, no_preview, min_interval=0, request=tg)
-    b.controls = FakeControls(db)
-    await b.app.initialize()
-    yield b
-    await b.stop()
-
-
-@pytest.fixture
-def phone(bot, tg):
-    return Phone(bot, tg)
-
-
-async def store_ad(db, n: int = 1, *, sent: bool = False):
-    search = await add(db)
-    now = repo.now_utc()
+async def sent_ad(db, bot, server, n=1, **kw):
+    """An ad with its card in the channel."""
+    s = await add(db)
     async with db.tx() as conn:
-        await repo.upsert_ad(conn, ad(n), now)
-        await repo.insert_match(conn, str(n), search, MatchStatus.QUEUED, now)
-        await repo.queue_match(conn, str(n), search.id, None, "regular", now)
-    if sent:
-        await repo.mark_sent(db, [q.id for q in await repo.queued(db)], 5)
+        await repo.upsert_ad(conn, ad(n, **kw), repo.now_utc())
+        await repo.insert_match(conn, str(n), s, MatchStatus.QUEUED, repo.now_utc())
+        await repo.queue_match(conn, str(n), s.id, None, "regular", repo.now_utc())
+    await bot.send_card(s.id, ad(n, **kw))
+    return server.channel("kommode").messages[-1]
 
 
-# ---------------------------------------------------------------- guard
+# ---------------------------------------------------------------- channels
 
-async def test_other_chats_are_ignored_silently(phone, tg, db):
-    await store_ad(db)
-    before = len(tg.calls)
-    await phone.say("/pause", chat=99)
-    await phone.say("https://www.kleinanzeigen.de/s-kommode/k0", chat=99)
-    await phone.tap("fb:1:up", chat=99)
-    await phone.tap("fb:1:up", chat=None)
-    assert len(tg.calls) == before
-    assert await repo.kv_get(db, "paused") is None
-    assert await db.scalar("SELECT COUNT(*) FROM feedback") == 0
+async def test_first_start_creates_the_channels_once(bot, server, db):
+    await add(db)
+    s = await add(db, "Alte Lampen & Co.")
+    await repo.set_state(db, (await add(db, "old")).id, SearchState.ARCHIVED)
+    await repo.set_state(db, s.id, SearchState.PAUSED)
+    for _ in range(2):  # a reconnect
+        await bot.on_ready()
+    assert server.layout == {"Kleinanzeigen": ["alte-lampen-co", "kommode", "control"]}
+    assert len(server.channel("control").messages) == 1 and server.panel.pinned
+
+
+async def test_a_deleted_channel_comes_back(phone, bot, server, db):
+    s = await add(db)
+    await bot.send_text(s.id, "a")
+    del server.channels[server.channel("kommode").id]
+    await bot.send_text(s.id, "b")
+    assert [m.text for m in server.channel("kommode").messages] == ["b"]
+
+
+async def test_two_messages_at_once_create_one_channel(phone, bot, server, db):
+    s = await add(db)
+    await asyncio.gather(*(bot.send_text(s.id, t) for t in "abc"))
+    assert len(server.channel("kommode").messages) == 3
+
+
+def test_channel_name():
+    assert [channel_name(n) for n in ("Kommode Köln 2", "TV  (55\")", "🛋", "a_b")] == ["kommode-köln-2", "tv-55", "search", "a_b"]
 
 
 # ---------------------------------------------------------------- sending
 
-async def test_card_with_and_without_photo(bot, tg):
-    assert await bot.send_card("Lamps", ad(1, thumb_url="https://img/x.jpg")) == tg.next_id
-    await bot.send_card("Lamps", ad(2))
-    photo, text = tg.sent()
-    assert photo["photo"] == "https://img/x.jpg" and photo["parse_mode"] == "HTML" and "<b>Kommode 1</b>" in photo["caption"]
-    assert "<b>Kommode 2</b>" in text["text"] and text["reply_markup"]
+async def test_cards_and_texts_go_to_their_channels(phone, bot, server, db):
+    s = await add(db)
+    message_id = await bot.send_card(s.id, ad(1, title="Alte *Kommode*"))
+    [m] = server.channel("kommode").messages
+    assert m.id == message_id and "Alte \\*Kommode\\*" in m.text
+    await bot.send_text(None, "⚠️ watch out")
+    assert server.channel("control").messages[-1].text == "⚠️ watch out"
 
 
-async def test_bad_photo_falls_back_to_text(bot, tg):
-    tg.fail["sendPhoto"] = [(400, "Bad Request: failed to get HTTP URL content")]
-    await bot.send_card("Lamps", ad(1, thumb_url="https://img/x.jpg"))
-    assert [n for n, _ in tg.calls if n.startswith("send")] == ["sendPhoto", "sendMessage"]
+async def test_bad_photo_falls_back_to_text(phone, bot, server, db):
+    s = await add(db)
+    server.fail = lambda view: http_error(400) if view and "jpg" in str(view.to_components()) else None
+    await bot.send_card(s.id, ad(1, thumb_url="https://x/y.jpg"))
+    assert "Kommode 1" in server.channel("kommode").messages[0].text
+    server.fail = http_error(400)
+    with pytest.raises(SendError) as e:
+        await bot.send_card(s.id, ad(1, thumb_url="https://x/y.jpg"))
+    assert e.value.counts
 
 
 @pytest.mark.parametrize("error, counts", [
-    (NetworkError("down"), False), (TimedOut(), False), ((502, "Bad Gateway"), False),
-    ((429, "Too Many Requests", {"retry_after": 30}), False),
-    ((403, "Forbidden: bot was blocked"), True), ((401, "Unauthorized"), True), ((400, "Bad Request: chat not found"), True),
+    (http_error(400), True), (http_error(403), False), (http_error(404), False), (http_error(503), False),
+    (OSError("offline"), False), (asyncio.TimeoutError(), False), (discord.RateLimited(90), False),
 ])
-async def test_send_errors(bot, tg, error, counts):
-    tg.fail["sendMessage"] = [error]
+async def test_send_errors(phone, bot, server, db, error, counts):
+    s = await add(db)
+    await bot.send_text(s.id, "creates the channel")
+    server.fail = error
     with pytest.raises(SendError) as e:
-        await bot.send_text("x")
+        await bot.send_text(s.id, "x")
     assert e.value.counts is counts
-    assert e.value.retry_after == (30 if isinstance(error, tuple) and error[0] == 429 else None)
+    assert e.value.retry_after == (90 if isinstance(error, discord.RateLimited) else None)
 
 
-async def test_photo_network_error_does_not_fall_back(bot, tg):
-    tg.fail["sendPhoto"] = [NetworkError("down")]
+async def test_without_a_connection_messages_wait(bot, server, db, monkeypatch):
+    monkeypatch.setattr(bot_module, "READY_SECONDS", 0.01)
+    s = await add(db)
     with pytest.raises(SendError) as e:
-        await bot.send_card("Lamps", ad(1, thumb_url="https://img/x.jpg"))
-    assert not e.value.counts and not tg.sent()[1:]
+        await bot.send_text(s.id, "x")
+    assert not e.value.counts and not server.channels
+    await bot.refresh()  # must not raise
 
 
-async def test_sends_are_spaced(bot, tg):
-    bot._min_interval = 0.1
-    loop = asyncio.get_running_loop()
-    start = loop.time()
-    await asyncio.gather(*(bot.send_text(str(n)) for n in range(3)))
-    assert loop.time() - start >= 0.18
-    assert [p["text"] for p in tg.sent()] == ["0", "1", "2"]
+# ---------------------------------------------------------------- ratings
+
+async def test_ratings_are_shared_and_remember_who_tapped(phone, other, bot, server, db):
+    card = await sent_ad(db, bot, server, thumb_url="https://x/y.jpg")
+    await phone.tap(card, "fb:1:up")
+    await other.tap(card, "fb:1:down")
+    rows = await db.all("SELECT ad_id, rating, user_id FROM feedback ORDER BY id")
+    assert [tuple(r) for r in rows] == [("1", "up", 1), ("1", "down", 2)]
+    styles = [b.style.name for b in card.view.children[0].children[-1].children[1:]]
+    assert styles == ["secondary", "success"] and "Kommode 1" in card.text
 
 
-# ---------------------------------------------------------------- feedback
-
-async def test_feedback_is_stored_and_changed(phone, tg, db):
-    from watcher.notify.cards import card_keyboard
-    await store_ad(db)
-    assert await phone.tap("fb:1:up", markup=card_keyboard(ad(1))) == "Saved 👍"
-    assert await phone.tap("fb:1:down", markup=card_keyboard(ad(1), "up")) == "Saved 👎"
-    assert [r["rating"] for r in await db.all("SELECT rating FROM feedback ORDER BY id")] == ["up", "down"]
-    row = tg.sent("editMessageReplyMarkup")[-1]["reply_markup"]["inline_keyboard"][0]
-    assert [b["text"] for b in row] == ["🔗 Open", "👍", "✅ 👎"] and row[0]["url"] == ad(1).url
+async def test_rating_a_card_whose_photo_is_rejected(phone, bot, server, db):
+    card = await sent_ad(db, bot, server, thumb_url="https://x/y.jpg")
+    server.fail = lambda view: http_error(400) if view and "jpg" in str(view.to_components()) else None
+    await phone.tap(card, "fb:1:up")
+    assert await db.scalar("SELECT COUNT(*) FROM feedback") == 1 and "jpg" not in str(card.view.to_components())
 
 
-async def test_repeated_tap_and_unknown_buttons(phone, tg, db):
-    from watcher.notify.cards import card_keyboard
-    await store_ad(db)
-    tg.fail["editMessageReplyMarkup"] = [(400, "Bad Request: message is not modified")]
-    assert await phone.tap("fb:1:up", markup=card_keyboard(ad(1), "up")) == "Saved 👍"
-    assert "out of date" in await phone.tap("fb:1:sideways")
-    assert "out of date" in await phone.tap("nonsense")
-    assert "Sample" in await phone.tap("fb:sample:up")
+async def test_unknown_ad(phone, bot, server, db):
+    card = await sent_ad(db, bot, server)
+    await phone.tap(card, "fb:999:up")
+    assert "no longer stored" in phone.text and not await db.scalar("SELECT COUNT(*) FROM feedback")
 
 
-# ---------------------------------------------------------------- commands
-
-async def test_every_menu_command_answers(phone, tg):
-    for name in COMMANDS:
-        before = len(tg.sent())
-        await phone.say(f"/{name}")
-        assert len(tg.sent()) == before + 1, name
-    assert "/help" in await phone.say("/nope")
+async def test_taps_elsewhere_are_ignored(phone, bot, server, db):
+    card = await sent_ad(db, bot, server)
+    i = Tap(phone, card, {"custom_id": "fb:1:up"})
+    i.guild_id = SERVER + 1
+    await bot.on_interaction(i)
+    assert not i.done and not await db.scalar("SELECT COUNT(*) FROM feedback")
 
 
-async def test_pause_resume_run(phone, bot, db):
-    await phone.say("/pause")
-    assert await repo.kv_get(db, "paused") == "1"
-    assert "Paused" in await phone.say("/status")
-    assert "paused" in await phone.say("/run") and bot.controls.runs == 0
-    assert "checking now" in await phone.say("/resume") and bot.controls.runs == 1
-    bot.controls.free = False
-    assert "already" in await phone.say("/run")
+# ---------------------------------------------------------------- the control panel
+
+async def test_panel_shows_searches_and_state(phone, bot, server, db):
+    s = await add(db)
+    await phone.open(s)
+    assert f"<#{(await repo.get_search(db, s.id)).channel_id}>" in server.panel.text or "Kommode" in server.panel.text
+    assert "Running" in server.panel.text and "**Kommode**" in phone.text
+    await phone.panel("Pause")
+    assert "Paused" in phone.text and "Paused" in server.panel.text and await bot.is_paused()
+    await phone.panel("Check now")
+    assert "press resume" in phone.text.lower() and bot.controls.runs == 0
+    await phone.panel("Resume")
+    assert "Running" in server.panel.text and bot.controls.runs == 1
+    bot.controls.busy = True
+    await phone.panel("Check now")
+    assert "already going" in phone.text
 
 
-async def test_today_and_status(phone, db):
-    assert "No matches" in await phone.say("/today")
-    await store_ad(db, sent=True)
-    assert "Kommode 1</a>" in await phone.say("/today")
-    assert "1 new · 1 passed the rules · 1 sent" in await phone.say("/status")
+async def test_the_same_search_can_be_opened_twice(phone, server, db):
+    """Discord reports a dropdown choice only if it changes, so the dropdown must be a new one each time."""
+    s = await add(db)
+    await phone.open(s)
+    before = str(server.panel.view.to_components())
+    await phone.open(s)
+    assert str(server.panel.view.to_components()) != before
 
 
-async def test_export(phone, tg, db):
-    await add(db)
-    await phone.say("/export")
-    [(filename, content, mime)] = tg.sent("sendDocument")[0]["files"].values()
-    assert filename.endswith(".json") and mime == "application/json"
-    assert json.loads(content)["searches"][0]["name"] == "Kommode"
+async def test_a_deleted_panel_comes_back(phone, bot, server):
+    server.channel("control").messages.clear()
+    await bot.refresh()
+    assert "Running" in server.panel.text
 
 
-async def test_handler_crash_is_reported_without_the_token(phone, bot, caplog):
-    async def crash(_):
-        raise RuntimeError(f"bad url https://api.telegram.org/bot{TOKEN}/x")
-    bot.controls.set_paused = crash
-    assert "Something went wrong" in await phone.say("/pause")
-    assert "RuntimeError" in caplog.text and TOKEN not in caplog.text
+async def test_a_crash_is_reported_to_the_person(phone, bot, caplog):
+    async def boom():
+        raise RuntimeError("boom")
+    bot.controls.run_now = boom
+    await phone.panel("Check now")
+    assert "went wrong" in phone.text and "boom" in caplog.text
 
 
-# ---------------------------------------------------------------- lifecycle
+# ---------------------------------------------------------------- one search
 
-@pytest.fixture
-def fresh(db, tg):
-    return TelegramBot(TOKEN, CHAT, db, SETTINGS, no_preview, FakeControls(db), min_interval=0, request=tg)
-
-
-async def test_start_and_stop(fresh, tg):
-    await fresh.start()
-    await asyncio.sleep(0.05)
-    await fresh.stop()
-    polls = tg.sent("getUpdates")
-    assert polls and polls[0]["allowed_updates"] == ["message", "callback_query"]
-    assert [c["command"] for c in tg.sent("setMyCommands")[0]["commands"]] == list(COMMANDS)
-
-
-@pytest.mark.parametrize("method", ["getMe", "deleteWebhook"])
-async def test_unreachable_at_startup_retries(fresh, tg, monkeypatch, method):
-    monkeypatch.setattr("watcher.notify.bot.RETRY_SECONDS", (0.01,))
-    tg.fail[method] = [NetworkError("down")] * 3
-    await fresh.start()
-    assert not fresh.app.updater.running
-    await asyncio.sleep(0.3)
-    assert fresh.app.updater.running and fresh.app.running
-    await fresh.stop()
+async def test_pause_archive_restore(phone, bot, server, db):
+    s = await add(db)
+    await bot.send_text(s.id, "x")
+    await phone.open(s)
+    await phone.press("Pause")
+    assert "paused" in phone.text and (await repo.get_search(db, 1)).state is SearchState.PAUSED
+    await phone.press("Resume")
+    await phone.press("Archive")
+    assert (await repo.get_search(db, 1)).state is SearchState.ACTIVE  # asks first
+    await phone.press("Back")
+    await phone.press("Archive")
+    await phone.press("Archive")
+    await server.settle()
+    assert phone.buttons == ["Restore"] and server.layout["Archive"] == ["kommode"]
+    assert len(server.channel("kommode").messages) == 1
+    await phone.press("Restore")
+    await server.settle()
+    s = await repo.get_search(db, 1)
+    assert (s.state, s.version) == (SearchState.ACTIVE, 2) and server.layout["Archive"] == []
 
 
-async def test_stop_while_unreachable(fresh, tg):
-    tg.fail["getMe"] = [NetworkError("down")]
-    await fresh.start()
-    await fresh.stop()
+async def test_rules(phone, bot, server, db):
+    s = await add(db, max_price_eur=80, block_words=("ikea",))
+    await bot.send_text(s.id, "x")
+    await phone.open(s)
+    await phone.press("Rules")
+    assert phone.form == {"Name": "Kommode", "Price in €": "-80", "Block words": "ikea", "Required words": "",
+                          "Also": {"allow_vb_without_price", "allow_free"}}
+    await phone.fill({"Name": "Alte Kommode", "Price in €": "1.000-20"})
+    assert "above the maximum" in phone.text and (await repo.get_search(db, 1)).version == 1
+    await phone.press("Try again")
+    assert phone.form["Name"] == "Alte Kommode"
+    await phone.fill({"Price in €": "20 – 1.000 €", "Block words": "Ikea, defekt\nikea", "Required words": "Holz",
+                      "Also": {"block_in_snippet"}})
+    s = await repo.get_search(db, 1)
+    assert (s.name, s.min_price_eur, s.max_price_eur, s.version) == ("Alte Kommode", 20, 1000, 2)
+    assert (s.block_words, s.required_words) == (("ikea", "defekt"), ("Holz",))
+    assert (s.allow_vb_without_price, s.allow_free, s.block_in_snippet) == (False, False, True)
+    await server.settle()
+    assert "alte-kommode" in server.layout["Kleinanzeigen"]
 
 
-async def test_bad_token_raises_without_showing_it(fresh, tg, caplog):
-    caplog.set_level(logging.DEBUG, "watcher")
-    tg.fail["getMe"] = [(401, "Unauthorized")]
-    with pytest.raises(InvalidToken) as e:
-        await fresh.start()
-    assert TOKEN not in str(e.value) and TOKEN not in caplog.text
-    await fresh.stop()
+async def test_unchanged_rules_write_no_version_and_names_stay_unique(phone, db):
+    await add(db, "other")
+    s = await add(db)
+    await phone.open(s)
+    await phone.press("Rules")
+    await phone.fill({})
+    assert "Saved" in phone.text and (await repo.get_search(db, s.id)).version == 1
+    await phone.press("Rules")
+    await phone.fill({"Name": "Other"})
+    assert "already used" in phone.text
+
+
+async def test_someone_else_archived_it(phone, other, db):
+    s = await add(db)
+    await phone.open(s)
+    await other.open(s)
+    await other.press("Archive")
+    await other.press("Archive")
+    await phone.press("Pause")
+    assert "in the meantime" in phone.text and (await repo.get_search(db, 1)).state is SearchState.ARCHIVED
+
+
+async def test_a_failing_rename_is_only_logged(phone, bot, server, db, caplog):
+    s = await add(db)
+    await bot.send_text(s.id, "x")
+    await repo.update_criteria(db, s.id, name="New")
+    server.fail = http_error(403)
+    bot.place_channel(s.id)
+    await server.settle()
+    assert "could not rename" in caplog.text
+
+
+# ---------------------------------------------------------------- the connection
+
+async def test_start_and_stop(bot, server):
+    await bot.start()
+    await asyncio.wait_for(bot._ready.wait(), 1)
+    assert server.panel
+    await bot.stop()
+    assert bot._connection.done()
+
+
+async def test_unreachable_at_startup_retries(bot, server, monkeypatch):
+    monkeypatch.setattr(bot_module, "RETRY_SECONDS", (0.01,))
+    server.login_errors = [OSError("offline"), http_error(503), OSError("offline")]
+    await bot.start()
+    await asyncio.wait_for(bot._ready.wait(), 1)
+    assert not server.login_errors
+    await bot.stop()
+
+
+async def test_bad_token_stops_the_start(bot, server):
+    server.login_errors = [discord.LoginFailure("Improper token")]
+    with pytest.raises(discord.LoginFailure):
+        await bot.start()
+
+
+async def test_not_invited_yet(bot, server, db, caplog):
+    server.joined = False
+    await bot.on_ready()
+    assert "not in the server" in caplog.text and not bot._ready.is_set()
+    server.joined = True
+    await bot.on_guild_join(server)
+    assert bot._ready.is_set() and server.panel
+
+
+async def test_missing_permissions_are_logged_and_messages_wait(bot, server, db, caplog):
+    s = await add(db)
+    server.fail = http_error(403, "Missing Permissions")
+    with caplog.at_level(logging.WARNING):
+        await bot.on_ready()
+    assert "Missing Permissions" in caplog.text
+    with pytest.raises(SendError) as e:
+        await bot.send_text(s.id, "x")
+    assert not e.value.counts
+    server.fail = None
+    await bot.send_text(s.id, "x")

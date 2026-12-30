@@ -1,4 +1,4 @@
-"""The service: scheduler and Telegram bot side by side in one process."""
+"""The service: scheduler and Discord bot side by side in one process."""
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +8,7 @@ from datetime import time, timedelta
 
 from . import logs
 from .config import BERLIN, load_paths, load_secrets, load_settings
-from .notify.bot import TelegramBot
+from .notify.bot import DiscordBot
 from .pipeline import Watcher
 from .scheduler import Job, Scheduler
 from .storage import backup, repo
@@ -38,8 +38,8 @@ async def serve() -> None:
     try:
         await repo.close_stale_runs(db)
         watcher = Watcher(db, settings)
-        bot = TelegramBot(token, secrets.chat_id, db, settings, watcher.preview)
-        bot.controls, bot.check, watcher.notifier = watcher, watcher.check, bot
+        bot = DiscordBot(token, secrets.server_id, db, settings, watcher.preview, watcher.check)
+        bot.controls, watcher.notifier = watcher, bot
 
         async def maintain() -> None:
             target = await backup.backup(db, paths.data, paths.backups)

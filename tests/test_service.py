@@ -78,24 +78,27 @@ def test_settings_reject_typos(tmp_path):
 
 
 def test_secrets_are_required_and_not_printed(monkeypatch, tmp_path):
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "")
-    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "")
+    monkeypatch.setenv("DISCORD_SERVER_ID", "123456789012345678")
     with pytest.raises(ConfigError):
         load_secrets(tmp_path / "none")
-    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "abc.def.ghi")
     assert "abc" not in repr(load_secrets(tmp_path / "none"))
+    monkeypatch.setenv("DISCORD_SERVER_ID", "my server")
+    with pytest.raises(ConfigError):
+        load_secrets(tmp_path / "none")
 
 
 def test_log_lines_are_json_without_the_token():
-    f = logs.JsonFormatter("123:abc")
+    f = logs.JsonFormatter("abc.def")
     try:
-        raise RuntimeError("https://api.telegram.org/bot123:abc/getMe")
+        raise RuntimeError("Bot abc.def")
     except RuntimeError:
         import sys
-        r = logging.LogRecord("x", logging.ERROR, "f", 1, "url %s", ("bot123:abc",), sys.exc_info())
+        r = logging.LogRecord("x", logging.ERROR, "f", 1, "url %s", ("abc.def",), sys.exc_info())
     r.pages = 2
     line = f.format(r)
-    assert "123:abc" not in line and json.loads(line)["pages"] == 2 and "traceback" in json.loads(line)
+    assert "abc.def" not in line and json.loads(line)["pages"] == 2 and "traceback" in json.loads(line)
 
 
 def at(h, m=0, d=23):

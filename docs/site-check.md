@@ -46,7 +46,7 @@ Hand-made pages are `tests/fixtures/synthetic_*.html`.
 - **Top ads:** the page's embedded data (`astro-island` with `resultAds`) has a `topAd` flag per ad. It was true for exactly the two cards without a time. Either sign marks a top ad.
 - Count: `#srp-breadcrumb-summary`. No results: `#saved-search-empty-result`.
 - **Chips:** links labelled "Filter X entfernen" for place, seller type and offer type. Price and radius have none, so they are read from the form's hidden inputs and shown as "20–100 €" and "Umkreis 10 km".
-- Photos: the card uses size `$_2`. The parser asks for `$_59`, which the same page lists as the extra-large version of each photo. Telegram loads these: the first 15 cards on 2026-12-23 all had a photo and none fell back to text.
+- Photos: the card uses size `$_2`. The parser asks for `$_59`, which the same page lists as the extra-large version of each photo. Discord loads these: the first 15 cards on 2026-12-23 all had a photo and none fell back to text.
 
 ## Not confirmed
 

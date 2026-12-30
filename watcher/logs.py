@@ -38,5 +38,5 @@ def setup(folder: Path | None, secret: str | None = None) -> None:
     for h in handlers:
         h.setFormatter(JsonFormatter(secret))
     logging.basicConfig(level=logging.INFO, handlers=handlers, force=True)
-    for noisy in ("httpx", "httpcore"):  # they log request URLs, and Telegram's contain the token
+    for noisy in ("httpx", "httpcore"):  # they log every request
         logging.getLogger(noisy).setLevel(logging.WARNING)

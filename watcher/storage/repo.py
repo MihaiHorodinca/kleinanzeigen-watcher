@@ -44,7 +44,7 @@ def _search(r: aiosqlite.Row) -> Search:
         required_words=tuple(json.loads(r["required_words_json"])), initial_lookback=r["initial_lookback"],
         version=r["version"], first_run_done=bool(r["first_run_done"]),
         baseline_before=parse_ts(r["baseline_before"]), zero_streak=r["zero_streak"],
-        last_run_at=parse_ts(r["last_run_at"]), last_new_ads=r["last_new_ads"],
+        last_run_at=parse_ts(r["last_run_at"]), last_new_ads=r["last_new_ads"], channel_id=r["channel_id"],
         created_at=parse_ts(r["created_at"]),
     )
 
@@ -138,6 +138,11 @@ async def set_state(db: Database, search_id: int, state: SearchState) -> None:
         await conn.execute("UPDATE searches SET state=?, updated_at=? WHERE id=?", (state, ts(now_utc()), search_id))
 
 
+async def set_channel(db: Database, search_id: int, channel_id: int) -> None:
+    async with db.tx() as conn:
+        await conn.execute("UPDATE searches SET channel_id=? WHERE id=?", (channel_id, search_id))
+
+
 async def restore_search(db: Database, search_id: int) -> Search:
     return await update_criteria(db, search_id, "restore", rebaseline=True)
 
@@ -146,22 +151,6 @@ async def new_ads_since(db: Database, search_id: int, since: datetime) -> int:
     return await db.scalar(
         "SELECT COUNT(*) FROM ad_matches WHERE search_id=? AND created_at>=? AND status<>'seen_baseline'",
         (search_id, ts(since)))
-
-
-async def export_searches(db: Database) -> dict:
-    rows = await db.all("SELECT * FROM search_versions ORDER BY search_id, version")
-    history: dict[int, list] = {}
-    for r in rows:
-        history.setdefault(r["search_id"], []).append({
-            "version": r["version"], "changed_by": r["changed_by"], "created_at": r["created_at"],
-            "criteria": json.loads(r["criteria_json"])})
-    return {
-        "exported_at": ts(now_utc()),
-        "searches": [
-            {"id": s.id, "state": s.state.value, "version": s.version, **criteria(s), "history": history.get(s.id, [])}
-            for s in await list_searches(db)
-        ],
-    }
 
 
 async def finish_search_run(conn, search_id: int, *, now: datetime, new_ads: int, first_run: bool, zero_streak: int) -> None:
@@ -251,33 +240,32 @@ async def queue_alert(db: Database, alert_type: str, text: str, cooldown: timede
 
 async def queued(db: Database) -> list[Queued]:
     rows = await db.all(
-        "SELECT n.id AS nid, n.kind, n.batch, n.text, n.attempts, s.name AS search_name, a.* "
-        "FROM notifications n LEFT JOIN ads a ON a.ad_id=n.ad_id LEFT JOIN searches s ON s.id=n.search_id "
+        "SELECT n.id AS nid, n.kind, n.batch, n.text, n.attempts, n.search_id, a.* "
+        "FROM notifications n LEFT JOIN ads a ON a.ad_id=n.ad_id "
         "WHERE n.state='queued' ORDER BY n.id")
-    return [Queued(r["nid"], r["kind"], r["batch"], r["text"], r["attempts"], r["search_name"],
+    return [Queued(r["nid"], r["kind"], r["batch"], r["text"], r["attempts"], r["search_id"],
                    _ad(r) if r["ad_id"] else None) for r in rows]
 
 
-async def mark_sent(db: Database, ids: Iterable[int], msg_id: int) -> None:
+async def mark_sent(db: Database, notification_id: int, msg_id: int) -> None:
     now = ts(now_utc())
     async with db.tx() as conn:
-        for i in ids:
-            await conn.execute("UPDATE notifications SET state='sent', telegram_msg_id=?, sent_at=?, last_error=NULL "
-                               "WHERE id=?", (msg_id, now, i))
-            await _match_status(conn, i, MatchStatus.NOTIFIED, now)
+        # The column is named after the first messenger. Renaming it would stop older versions from working.
+        await conn.execute("UPDATE notifications SET state='sent', telegram_msg_id=?, sent_at=?, last_error=NULL "
+                           "WHERE id=?", (msg_id, now, notification_id))
+        await _match_status(conn, notification_id, MatchStatus.NOTIFIED, now)
 
 
-async def mark_send_error(db: Database, ids: Iterable[int], error: str, *, counts: bool, max_attempts: int = 3) -> None:
+async def mark_send_error(db: Database, notification_id: int, error: str, *, counts: bool, max_attempts: int = 3) -> None:
     """`counts=False` for network trouble: the message stays queued however long the outage lasts."""
     now = ts(now_utc())
     async with db.tx() as conn:
-        for i in ids:
-            await conn.execute(
-                "UPDATE notifications SET attempts=attempts+?, last_error=?, "
-                "state=CASE WHEN attempts+?>=? THEN 'failed' ELSE state END WHERE id=?",
-                (int(counts), error[:500], int(counts), max_attempts, i))
-            if await db.scalar("SELECT state FROM notifications WHERE id=?", (i,)) == "failed":
-                await _match_status(conn, i, MatchStatus.FAILED, now)
+        await conn.execute(
+            "UPDATE notifications SET attempts=attempts+?, last_error=?, "
+            "state=CASE WHEN attempts+?>=? THEN 'failed' ELSE state END WHERE id=?",
+            (int(counts), error[:500], int(counts), max_attempts, notification_id))
+        if await db.scalar("SELECT state FROM notifications WHERE id=?", (notification_id,)) == "failed":
+            await _match_status(conn, notification_id, MatchStatus.FAILED, now)
 
 
 async def _match_status(conn, notification_id: int, status: MatchStatus, now: str) -> None:
@@ -286,23 +274,23 @@ async def _match_status(conn, notification_id: int, status: MatchStatus, now: st
         "(SELECT ad_id, search_id FROM notifications WHERE id=? AND kind='match')", (status.value, now, notification_id))
 
 
-async def sent_since(db: Database, since: datetime) -> list[tuple[str, AdSummary]]:
-    """(search name, ad) for every match sent since then, oldest first."""
-    rows = await db.all(
+async def card(db: Database, ad_id: str) -> tuple[str, AdSummary] | None:
+    """(search name, ad) of the ad's one card."""
+    r = await db.one(
         "SELECT s.name AS search_name, a.* FROM notifications n JOIN ads a ON a.ad_id=n.ad_id "
-        "JOIN searches s ON s.id=n.search_id WHERE n.kind='match' AND n.state='sent' AND n.sent_at>=? ORDER BY n.id",
-        (ts(since),))
-    return [(r["search_name"], _ad(r)) for r in rows]
+        "JOIN searches s ON s.id=n.search_id WHERE n.kind='match' AND n.ad_id=?", (ad_id,))
+    return (r["search_name"], _ad(r)) if r else None
 
 
 # ---------------------------------------------------------------- feedback
 
-async def add_feedback(db: Database, ad_id: str, rating: str) -> bool:
-    """False when the ad is unknown (e.g. the /test card)."""
+async def add_feedback(db: Database, ad_id: str, rating: str, user_id: int) -> bool:
+    """False when the ad is unknown."""
     async with db.tx() as conn:
         if not await db.scalar("SELECT 1 FROM ads WHERE ad_id=?", (ad_id,)):
             return False
-        await conn.execute("INSERT INTO feedback (ad_id,rating,created_at) VALUES (?,?,?)", (ad_id, rating, ts(now_utc())))
+        await conn.execute("INSERT INTO feedback (ad_id,rating,user_id,created_at) VALUES (?,?,?,?)",
+                           (ad_id, rating, user_id, ts(now_utc())))
     return True
 
 

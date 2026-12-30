@@ -19,8 +19,8 @@ from .storage.db import Database
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="watcher")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("serve", help="run the service (scheduler and Telegram bot)")
-    c = sub.add_parser("collect", help="one run now, without Telegram")
+    sub.add_parser("serve", help="run the service (scheduler and Discord bot)")
+    c = sub.add_parser("collect", help="one run now, without sending")
     c.add_argument("--once", action="store_true", required=True)
     c.add_argument("--dry-run", action="store_true", help="print what would be sent, change nothing")
     s = sub.add_parser("search", help="manage searches").add_subparsers(dest="action", required=True)

@@ -78,7 +78,7 @@ class Settings(_Strict):
 @dataclass(frozen=True)
 class Secrets:
     bot_token: SecretStr
-    chat_id: int
+    server_id: int
 
 
 @dataclass(frozen=True)
@@ -113,10 +113,10 @@ def load_settings(path: Path) -> Settings:
 
 def load_secrets(env_file: Path = Path(".env")) -> Secrets:
     load_dotenv(env_file)
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not re.fullmatch(r"\d+:[\w-]+", token):
-        raise ConfigError("TELEGRAM_BOT_TOKEN is missing or malformed (see .env.example)")
-    if not re.fullmatch(r"-?[1-9]\d*", chat):
-        raise ConfigError("TELEGRAM_CHAT_ID must be the number of your private chat or group (see .env.example)")
-    return Secrets(SecretStr(token), int(chat))
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    server = os.environ.get("DISCORD_SERVER_ID", "").strip()
+    if not re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token):
+        raise ConfigError("DISCORD_BOT_TOKEN is missing or malformed (see .env.example)")
+    if not re.fullmatch(r"[1-9]\d{16,19}", server):
+        raise ConfigError("DISCORD_SERVER_ID must be the number of your Discord server (see .env.example)")
+    return Secrets(SecretStr(token), int(server))

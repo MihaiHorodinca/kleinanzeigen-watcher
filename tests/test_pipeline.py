@@ -83,14 +83,14 @@ async def test_catches_up_over_pages_after_downtime(db, site, watcher, notifier,
     assert any(r.message == "catch_up_limit" for r in caplog.records)
 
 
-async def test_more_than_eight_matches_become_five_cards_and_a_summary(db, site, watcher, notifier):
+async def test_every_match_gets_its_own_card(db, site, watcher, notifier):
     await add(db)
     await first_run(watcher, site, notifier)
     # Posted slightly ahead: just after a full minute, ads a few seconds old would predate the baseline.
     site.pages["kommode"] = [[ad(1100 - i, minutes_ago=(i - 9) / 60) for i in range(9)] + page(1000, 16)]
     s = await watcher.run()
-    assert notifier.cards == ["1096", "1097", "1098", "1099", "1100"]
-    assert len(notifier.texts) == 1 and s.notified == 9
+    assert notifier.cards == [str(n) for n in range(1092, 1101)]  # the newest ends up lowest
+    assert notifier.texts == [] and s.notified == 9
     assert await repo.queued(db) == []
 
 
@@ -252,6 +252,7 @@ async def test_pause_stops_collecting_and_sending(db, site, watcher, notifier):
     assert site.requests == [] and notifier.attempts == 0
     await watcher.set_paused(False)
     assert (await watcher.run()).outcome == "ok"
+    assert notifier.refreshed == 1
 
 
 async def test_only_one_run_at_a_time(db, site, watcher):
@@ -318,8 +319,8 @@ async def test_a_cut_connection_is_retried_without_a_new_run(db, site, watcher, 
     site.pages["kommode"] = [[ad(2), ad(1)]]
     send_card = notifier.send_card
 
-    async def cut_after_first(name, a):
-        msg = await send_card(name, a)
+    async def cut_after_first(search_id, a):
+        msg = await send_card(search_id, a)
         notifier.fail = SendError("offline", counts=False)
         return msg
     notifier.send_card = cut_after_first

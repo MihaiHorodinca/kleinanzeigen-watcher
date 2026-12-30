@@ -21,8 +21,7 @@ async def test_each_criteria_change_writes_one_version_and_states_write_none(db)
     s = await repo.restore_search(db, s.id)
     assert await versions(db) == [(1, "add"), (2, "edit"), (3, "restore")]
     assert s.state == "active" and s.max_price_eur == 80 and s.block_words == ("ikea",)
-    export = (await repo.export_searches(db))["searches"][0]
-    assert len(export["history"]) == 3 and export["history"][1]["criteria"]["block_words"] == ["ikea"]
+    assert '"block_words": ["ikea"]' in await db.scalar("SELECT criteria_json FROM search_versions WHERE version=2")
 
 
 async def test_failed_change_leaves_no_trace(db):
@@ -75,5 +74,5 @@ async def test_backup_rotates_and_restores(tmp_path):
 async def test_reopening_does_not_migrate_twice(tmp_path):
     for _ in range(2):
         db = await Database.open(tmp_path / "w.db")
-        assert await db.scalar("SELECT COUNT(*) FROM schema_version") == 1
+        assert await db.scalar("SELECT COUNT(*) FROM schema_version") == 2
         await db.close()

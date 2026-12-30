@@ -1,8 +1,8 @@
 # Kleinanzeigen Watcher
 
-An unattended service that checks saved kleinanzeigen.de searches every 15 minutes, applies fixed rules, and sends matching ads to one Telegram chat: the owner's private chat or a group. Python 3.12, SQLite, one Docker container. No AI, no login, no web interface, no HTTP API.
+An unattended service that checks saved kleinanzeigen.de searches every 15 minutes, applies fixed rules, and posts matching ads in one private Discord server, one channel per search. Python 3.12, SQLite, one Docker container. No AI, no login, no web interface, no HTTP API.
 
-It is **live**: the container on this PC messages a real person. Treat commands here as production commands.
+It is **live** on the owner's laptop, in Docker, and messages real people. A checkout on another PC is for development only. Treat commands here as production commands.
 
 Overview for people, and for chats without access to this folder: the Claude Doc "Kleinanzeigen Watcher", <https://claude.ai/artifact/Wk5mV4Ys3p9bBy5kdoWR1e>. What each update brought and what comes next: the Claude Doc "Kleinanzeigen Watcher: releases and progress", <https://claude.ai/artifact/JPUXr1jYC8VHrAJvJtDYvP> (the release page).
 
@@ -29,7 +29,7 @@ If documents disagree, trust the code, then this file and `README.md`, then the 
 - **Keep the load on the site low.** Do not raise the rate, add parallel requests, log in, or work around a block or captcha. The README says why.
 - **Live requests to the site only when needed.** Tests are offline. `search add`, `collect` and `collect --dry-run` all fetch real pages.
 - **One running copy.** Two services with the same bot token break each other, also across machines.
-- **Never print, log or commit `.env`.** It holds the bot token and chat ID.
+- **Never print, log or commit `.env`.** It holds the bot token and server ID.
 - **Do not write to the live database by hand.** Use the bot or the CLI, because criteria changes must also write a version row.
 - **`docker compose down -v` deletes the database.** Never run it without the owner's explicit yes.
 - **Ask before anything that messages the owner or changes their searches**, unless they asked for it.
@@ -51,8 +51,8 @@ Run these in the project folder. In Git Bash, `docker` may need `export PATH="$P
 | Restore | See `docs/deployment.md`; the service must be stopped |
 
 - `search add` checks the link with one live request. The next scheduled run then sends a header and up to `--starter` cards (default 25). A price range in the link becomes the price rule; the flags override it.
-- In Telegram the owner can also send text like `kommode bis 50` and build the search with buttons. The CLI only takes links.
-- The CLI cannot edit, pause, archive or export a search, or start a run in the service. The owner does that in Telegram: `/searches`, `/pause`, `/export`, `/run`.
+- In Discord the owner can also build a search from words, with dropdowns. The CLI only takes links.
+- The CLI cannot edit, pause or archive a search, or start a run in the service. The owner does that on the control panel in Discord.
 - Do not run `collect` in the container while the service is up. The two do not share a lock or the pause between requests.
 - **`.venv\Scripts\python -m watcher ...` uses the development database `data/watcher.db`, not the live one**, which is in the Docker volume.
 - CLI errors go to stderr with exit code 1.
@@ -65,22 +65,22 @@ docker compose exec -T watcher python -c "import sqlite3; c=sqlite3.connect('fil
 
 ## Database
 
-Schema: `watcher/storage/migrations/001_init.sql`. Times are UTC ISO strings.
+Schema: `watcher/storage/migrations/`. Times are UTC ISO strings.
 
 | Table | Holds |
 | --- | --- |
-| `searches` | Current criteria and state (`active`, `paused`, `archived`) |
+| `searches` | Current criteria, state (`active`, `paused`, `archived`) and `channel_id` |
 | `search_versions` | Every version of the criteria as JSON; `changed_by` = `add`, `edit`, `replace_link`, `restore` |
 | `ads` | What the listing says, once per ad |
 | `ad_matches` | What each search decided about each ad |
 | `runs` | One row per run; `outcome` = `ok`, `blocked`, `error`, `skipped` |
-| `notifications` | Outbox: `match`, `header`, `alert`; `state` = `queued`, `sent`, `failed` |
-| `feedback` | 👍/👎 as `up`/`down`; the latest row per ad counts |
-| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at`, `chat_moved` (`<ID in .env>:<new ID>` after Telegram gave the group a new one) |
+| `notifications` | Outbox: `match`, `header`, `alert`; `state` = `queued`, `sent`, `failed`. Texts are plain, the bot escapes them. `telegram_msg_id` is the message ID, also for Discord |
+| `feedback` | 👍/👎 as `up`/`down`; the latest row per ad counts. `user_id` is the Discord user, null for ratings from Telegram |
+| `kv` | `paused`, `backoff_until`, `block_streak`, `resumed_at`; Discord IDs: `discord_category`, `discord_archive`, `discord_control`, `discord_panel` |
 
 `ad_matches.status`: `new` (being judged), `rejected_rule` (see `reject_rule`, `reject_detail`), `seen_baseline` (already online when the search started, never sent), `duplicate` (another search already sent it), `notify_queued`, `notified`, `notify_failed`.
 
-To change the schema, add `002_<name>.sql` to the migrations folder. It is applied at start. Never edit `001_init.sql`.
+To change the schema, add the next number, `003_<name>.sql`, to the migrations folder. It is applied at start. Never edit a file that has been live.
 
 ## Code
 
@@ -97,10 +97,13 @@ Flow: `scheduler.py` → `pipeline.py` (`Watcher.run`) → `collector/collect.py
 | `watcher/rules.py` | Rules as pure functions; the first reject wins |
 | `watcher/storage/repo.py` | Every query; `db.py` has the connection and `db.tx()` |
 | `watcher/notify/base.py` | `Notifier`, the interface for another messenger |
-| `watcher/notify/bot.py`, `searches.py`, `builder.py`, `cards.py` | Commands, dialogs, search builder, message texts |
+| `watcher/notify/bot.py` | Connection, channels, sending, ratings, control panel |
+| `watcher/notify/dialogs.py` | Forms and private messages |
+| `watcher/notify/builder.py` | The unfinished search: what it loads and saves, without Discord |
+| `watcher/notify/cards.py` | What messages look like |
 | `watcher/main.py`, `__main__.py` | Service start and stop; CLI |
 
-V1.1 (built 2026-12-23) added the search builder (`docs/search-builder.md`) and the faster resend (spec, "V1.1"). Next is V1.2, the taste scorer.
+V1.1 (built 2026-12-23) added the search builder (`docs/search-builder.md`) and the faster resend (spec, "V1.1"). Discord replaced Telegram after that (spec, "Discord interface"; `docs/adr/0001-discord-replaces-telegram.md`). Next is V1.2, the taste scorer.
 
 Things that must stay true:
 
@@ -108,11 +111,13 @@ Things that must stay true:
 - An ad gets at most one card, enforced by `UNIQUE (ad_id, kind)` in `notifications`.
 - Changing a link or radius, or restoring a search, sets `baseline_before`, so old ads are not sent as new.
 - A page without ads and without the site's "no results" marker counts as a block, not as zero results.
-- Network errors do not use up a message's 3 attempts. It stays queued, and `Watcher._resend` retries it (`RESEND_SECONDS`) without any request to the site. A resend leaves out messages Telegram has rejected before; those wait for the next run.
-- The search builder saves only what a loaded page confirmed (`check.differences`). `Draft.shown` always belongs to `Draft.query`.
-- In a group (`TELEGRAM_CHAT_ID` below 0), conversation must cause no reply and no page request. `TelegramBot._is_for_bot` decides, and `tests/test_group.py` has the cases. A new step that needs typed input must be part of `SearchDialogs.awaits_text`.
-- Sending code reads `self.chat_id` at the moment of the call, because `_send` changes it when a group moves.
-- `httpx` logging stays at WARNING, because Telegram request URLs contain the token.
+- Network errors do not use up a message's 3 attempts. It stays queued, and `Watcher._resend` retries it (`RESEND_SECONDS`) without any request to the site. A resend leaves out messages Discord has rejected before; those wait for the next run.
+- The search builder saves only what a loaded page confirmed (`check.differences`), or a link that `preview` accepted. `Draft.shown` always belongs to `Draft.query`.
+- The bot asks for no permission to read messages, and reacts only to buttons and forms.
+- Buttons on cards and on the panel are found by their ID (`DiscordBot.on_interaction`), so they work after a restart. Cards go through `cards.fixed`, or the library keeps every one in memory.
+- Only HTTP 400 counts as a rejected message. With a missing permission or channel, ads wait in the queue.
+- Discord allows two channel renames in 10 minutes, so `place_channel` runs in the background.
+- Loading a page takes longer than the 3 seconds Discord waits, so `dialogs.checking` answers first.
 
 ## Commits and the public repository
 

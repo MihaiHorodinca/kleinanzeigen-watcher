@@ -118,6 +118,8 @@ class Watcher:
             stats.notified = await self.send_queued()
             async with self.db.tx() as conn:
                 await conn.execute("UPDATE runs SET notified=? WHERE id=?", (stats.notified, stats.run_id))
+        if self.notifier:
+            await self.notifier.refresh()
         return stats
 
     async def send_queued(self, *, resend: bool = False) -> int:
@@ -142,7 +144,7 @@ class Watcher:
             if wait > 0:
                 await asyncio.sleep(min(wait, MAX_SLEEP))
             elif await repo.kv_get(self.db, "paused"):
-                self._resend_at = None  # /resume starts a run, which sends the queue
+                self._resend_at = None  # Resume starts a run, which sends the queue
             else:
                 await self.send_queued(resend=True)
 

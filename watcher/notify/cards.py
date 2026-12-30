@@ -1,36 +1,37 @@
-"""Message formatting for Telegram. Pure functions; every dynamic text is HTML-escaped here."""
+"""What messages look like. Pure functions; every dynamic text is escaped here."""
 from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime
-from html import escape
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+import discord
+from discord import ui
 
 from ..config import BERLIN
-from ..models import AdSummary, PriceType
+from ..models import AdSummary, PriceType, Search, SearchState
 
-MESSAGE_LIMIT = 4096
 SNIPPET_LIMIT = 160
-SAMPLE_AD_ID = "sample"
-
-
-def _units(text: str) -> int:
-    """Length the way Telegram counts it: UTF-16 code units, so an emoji is 2."""
-    return len(text.encode("utf-16-le")) // 2
+OPTIONS = 25  # entries Discord allows in one dropdown
+LISTED = 40   # searches the panel spells out; more would not fit in one message
+ICONS = {SearchState.ACTIVE: "🟢", SearchState.PAUSED: "⏸", SearchState.ARCHIVED: "🗄"}
 
 
 def clip(text: str, limit: int) -> str:
-    """Collapse whitespace and cut to `limit` units. Call before escaping, never after."""
+    """Collapse whitespace and cut. Call before escaping, never after."""
     text = " ".join(text.split())
-    if _units(text) <= limit:
-        return text
-    cut = text.encode("utf-16-le")[: (limit - 1) * 2].decode("utf-16-le", "ignore")
-    return cut.rstrip() + "…"
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def esc(text: str) -> str:
+    return discord.utils.escape_markdown(text)
 
 
 def euros(n: int) -> str:
     return f"{n:,}".replace(",", ".") + " €"
+
+
+def count_text(n: int | None) -> str:
+    return "unknown" if n is None else f"{n:,}".replace(",", ".")
 
 
 def price_text(ad: AdSummary) -> str:
@@ -61,8 +62,14 @@ def date_text(when: datetime, now: datetime, *, date_only: bool = False) -> str:
     return day if date_only else f"{day} {local:%H:%M}"
 
 
-def card_html(search_name: str, ad: AdSummary, now: datetime) -> str:
-    # The per-field cuts add up to under 1,000, so the caption stays within Telegram's 1,024.
+def ago(when: datetime) -> str:
+    """Discord keeps this current by itself, in the reader's own time zone."""
+    return discord.utils.format_dt(when, "R")
+
+
+# ---------------------------------------------------------------- the card of one ad
+
+def card_text(search_name: str, ad: AdSummary, now: datetime) -> str:
     place = clip(ad.location_text, 150)
     if ad.distance_km is not None:
         distance = f"{ad.distance_km:g}".replace(".", ",") + " km"
@@ -74,73 +81,104 @@ def card_html(search_name: str, ad: AdSummary, now: datetime) -> str:
         "Versand möglich" if ad.shipping else "",
     ]
     lines = [
-        f"🔎 {escape(clip(search_name, 60))}",
-        f"<b>{escape(clip(ad.title, 300))}</b>",
-        escape(" · ".join(d for d in details if d)),
+        f"🔎 {esc(clip(search_name, 60))}",
+        f"**{esc(clip(ad.title, 300))}**",
+        esc(" · ".join(d for d in details if d)),
     ]
     if snippet := clip(ad.snippet, SNIPPET_LIMIT):
-        lines.append(f"Snippet: {escape(snippet)}")
+        lines.append(f"Snippet: {esc(snippet)}")
     return "\n".join(lines)
 
 
-def rating_keyboard(ad_id: str, url: str, rating: str | None = None) -> InlineKeyboardMarkup:
-    def button(value: str, icon: str) -> InlineKeyboardButton:
-        return InlineKeyboardButton(f"✅ {icon}" if rating == value else icon, callback_data=f"fb:{ad_id}:{value}")
+def card_view(search_name: str, ad: AdSummary, now: datetime, rating: str | None = None, *,
+              photo: bool = True, large: bool = False) -> ui.LayoutView:
+    """`bot.py` handles the buttons by their ID, so they still work after a restart."""
+    text = ui.TextDisplay(card_text(search_name, ad, now))
+    url = ad.thumb_url if photo else None
+    if url and large:
+        body = [ui.MediaGallery(discord.MediaGalleryItem(url)), text]
+    elif url:
+        body = [ui.Section(text, accessory=ui.Thumbnail(url))]
+    else:
+        body = [text]
 
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🔗 Open", url=url), button("up", "👍"), button("down", "👎")]])
+    def rate(value: str, icon: str) -> ui.Button:
+        chosen = discord.ButtonStyle.success if rating == value else discord.ButtonStyle.secondary
+        return ui.Button(emoji=icon, style=chosen, custom_id=f"fb:{ad.ad_id}:{value}")
 
-
-def card_keyboard(ad: AdSummary, rating: str | None = None) -> InlineKeyboardMarkup:
-    return rating_keyboard(ad.ad_id, ad.url, rating)
-
-
-def summary_html(items: list[tuple[str, AdSummary]], heading: str) -> list[str]:
-    """One line per ad under a plain-text heading, as many messages as it takes."""
-    lines = [f"<b>{escape(clip(heading, 200))}</b>"]
-    lines += [
-        f'• <a href="{escape(ad.url)}">{escape(clip(ad.title, 120))}</a> · '
-        f"{escape(price_text(ad))} · {escape(clip(name, 60))}"
-        for name, ad in items
-    ]
-    messages = [lines[0]]
-    for line in lines[1:]:
-        # Counts the markup too, which is stricter than Telegram.
-        if _units(messages[-1]) + 1 + _units(line) > MESSAGE_LIMIT:
-            messages.append(line)
-        else:
-            messages[-1] += "\n" + line
-    return messages
+    return fixed(ui.Container(*body, ui.ActionRow(
+        ui.Button(label="Open", emoji="🔗", url=ad.url), rate("up", "👍"), rate("down", "👎"))))
 
 
-def status_html(
-    last_run: Mapping | None, counts: Mapping[str, int], *, paused: bool, backoff_until: datetime | None, now: datetime
-) -> str:
+def fixed(*items: ui.Item) -> ui.LayoutView:
+    """A message whose buttons the library must not keep in memory: there are hundreds a day."""
+    view = ui.LayoutView(timeout=None)
+    for item in items:
+        view.add_item(item)
+    view.stop()
+    return view
+
+
+# ---------------------------------------------------------------- the control panel
+
+def status_text(last_run: Mapping | None, counts: Mapping[str, int], *, paused: bool,
+                backoff_until: datetime | None, now: datetime) -> str:
     """`last_run` is a row of `runs`; `counts` comes from repo.day_counts."""
-    lines = ["⏸ <b>Paused</b> (/resume to continue)" if paused else "▶️ <b>Running</b>"]
+    lines = ["⏸ **Paused.** Nothing is checked or sent." if paused else "▶️ **Running**"]
     if backoff_until and backoff_until > now:
-        until = backoff_until.astimezone(BERLIN)
-        lines.append(f"⚠️ Backing off after a block until {until:%d.%m. %H:%M} (/resume to clear)")
+        lines.append(f"⚠️ Kleinanzeigen blocked the watcher. Next try {ago(backoff_until)}")
     if last_run is None:
-        lines.append("Last run: none yet")
+        lines.append("Last check: none yet")
     else:
         when = datetime.fromisoformat(last_run["finished_at"] or last_run["started_at"])
-        lines.append(f"Last run: {date_text(when, now)}, {escape(str(last_run['outcome']))}")
+        lines.append(f"Last check: {ago(when)}, {esc(str(last_run['outcome']))}")
         if last_run["error"]:
-            lines.append(f"Error: {escape(clip(str(last_run['error']), 300))}")
+            lines.append(f"Error: {esc(clip(str(last_run['error']), 300))}")
     lines.append(f"Today: {counts['new']} new · {counts['passed']} passed the rules · {counts['sent']} sent")
     return "\n".join(lines)
 
 
-def sample_ad(now: datetime) -> AdSummary:
-    return AdSummary(
-        ad_id=SAMPLE_AD_ID,
-        url="https://www.kleinanzeigen.de/",
-        title="Messing Stehlampe 70er, Opalglas",
-        price_eur=45,
-        price_type=PriceType.VB,
-        location_text="50823 Ehrenfeld",
-        distance_km=6,
-        posted_at=now,
-        snippet="Schöne alte Stehlampe aus Messing, funktioniert einwandfrei. <Beispiel & Test>",
-        shipping=True,
-    )
+def panel_view(status: str, searches: list[tuple[Search, int]], *, paused: bool, nonce: str) -> ui.LayoutView:
+    """`searches` with their new ads this week. A new `nonce` clears the choice the dropdown still shows."""
+    current = [(s, new) for s, new in searches if s.state is not SearchState.ARCHIVED]
+    lines = [f"{ICONS[s.state]} " + (f"<#{s.channel_id}>" if s.channel_id else esc(s.name)) + f" · {new} new in 7 days"
+             for s, new in current[:LISTED]]
+    if len(current) > LISTED:
+        lines.append(f"… and {len(current) - LISTED} more")
+    items: list[ui.Item] = [
+        ui.TextDisplay(f"## Kleinanzeigen Watcher\n{status}"), ui.Separator(),
+        ui.TextDisplay("\n".join(lines) or "No searches yet. Start with **New search**.")]
+    ordered = [s for s, _ in current] + [s for s, _ in searches if s.state is SearchState.ARCHIVED]
+    for start in range(0, len(ordered), OPTIONS):
+        items.append(ui.ActionRow(ui.Select(
+            custom_id=f"panel:open:{start}:{nonce}", placeholder="Open a search",
+            options=[discord.SelectOption(label=s.name, value=str(s.id), emoji=ICONS[s.state])
+                     for s in ordered[start:start + OPTIONS]])))
+    pause = ui.Button(label="Resume", emoji="▶️", custom_id="panel:resume", style=discord.ButtonStyle.success) if paused \
+        else ui.Button(label="Pause", emoji="⏸", custom_id="panel:pause")
+    items.append(ui.ActionRow(
+        ui.Button(label="New search", emoji="➕", custom_id="panel:new", style=discord.ButtonStyle.primary),
+        ui.Button(label="Check now", emoji="🔎", custom_id="panel:run"), pause))
+    return fixed(ui.Container(*items))
+
+
+# ---------------------------------------------------------------- one search
+
+def search_text(s: Search, new_this_week: int) -> str:
+    def words(items: tuple[str, ...]) -> str:
+        return esc(clip(", ".join(items), 400)) or "none"
+
+    last = f"{ago(s.last_run_at)}, {s.last_new_ads or 0} new" if s.last_run_at else "never"
+    return "\n".join([
+        f"{ICONS[s.state]} **{esc(s.name)}** · {s.state}" + (f" · <#{s.channel_id}>" if s.channel_id else ""),
+        f"Filters: {esc(clip(s.filter_summary, 400)) or 'none'}",
+        f"Price: {range_text(s.min_price_eur, s.max_price_eur)}",
+        f"VB without a price: {on(s.allow_vb_without_price)} · Free ads: {on(s.allow_free)}",
+        f"Block words ({'title and description' if s.block_in_snippet else 'title only'}): {words(s.block_words)}",
+        f"Required words: {words(s.required_words)}",
+        f"Last check: {last} · {new_this_week} new in 7 days",
+    ])
+
+
+def on(value: bool) -> str:
+    return "on" if value else "off"

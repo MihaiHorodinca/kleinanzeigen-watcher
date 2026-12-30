@@ -2,7 +2,7 @@
 
 About 15 minutes. Searches, history and ratings all come along.
 
-**Never run both machines at once.** Two copies compete for the same Telegram bot, and both stop working properly.
+**Never run both machines at once.** Two copies answer the same buttons and post every ad twice.
 
 ## 1. On Windows: stop and pack
 
@@ -50,7 +50,7 @@ docker compose run --rm watcher search list
 docker compose logs --tail 20
 ```
 
-In Telegram, `/status` answers and `/searches` shows everything. Ads you already received are not sent again.
+In Discord, the control panel shows a recent check and all searches. Ads you already received are not sent again.
 
 ## 5. Keep the laptop awake
 

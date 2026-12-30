@@ -110,6 +110,7 @@ class Search:
     last_run_at: datetime | None = None
     last_new_ads: int | None = None
     created_at: datetime | None = None
+    channel_id: int | None = None  # its Discord channel, once it has one
 
     def with_changes(self, **changes) -> Search:
         return replace(self, **changes)
@@ -139,7 +140,7 @@ class Queued:
     batch: str | None  # starter | regular, for matches
     text: str | None  # headers and alerts
     attempts: int
-    search_name: str | None = None
+    search_id: int | None = None  # None for alerts
     ad: AdSummary | None = None
 
 
