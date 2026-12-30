@@ -70,7 +70,7 @@ The live folder is on the owner's laptop, reached over Tailscale and SSH. Addres
 1. Run the tests, commit, and copy the commit over: `git bundle create`, `scp`, then `git pull --ff-only <bundle> main` in the live folder.
 2. Keep the running version: `docker tag kleinanzeigen-watcher:local kleinanzeigen-watcher:previous`.
 3. `docker compose build` while the old version keeps running. Over SSH, Docker cannot read its Windows login store and stops with "error getting credentials". Point `DOCKER_CONFIG` to a folder whose `config.json` is `{"credHelpers":{"unused.invalid":"none"}}`.
-4. `docker compose stop`, then `docker compose run --rm watcher backup`, then `docker compose up -d`. Build before you stop, and do not leave merged code unbuilt: `config/` is mounted live, and older code stops at a setting it does not know.
+4. `docker compose exec -T watcher python -m watcher backup`, while the old version still runs: the new one would first upgrade the database. Then `docker compose up -d`. Build before you switch, and do not leave merged code unbuilt: `config/` is mounted live, and older code stops at a setting it does not know.
 5. Watch the log until a run ends with `"outcome": "ok"`.
 
 To go back: tag `previous` as `local`, then `docker compose up -d --no-build`.
