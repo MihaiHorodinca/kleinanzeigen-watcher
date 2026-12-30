@@ -47,10 +47,9 @@ def test_ad_text_cannot_format_the_card_or_exceed_the_limit(filler):
     assert "***" not in text
 
 
-@pytest.mark.parametrize("large, kind", [(False, 11), (True, 12)])
-async def test_card_with_photo_and_rating(large, kind):
-    view = checked(cards.card_view("X", ad(7, thumb_url="https://x/y.jpg"), NOW, "down", large=large))
-    assert f"'type': {kind}" in str(view.to_components()) and "https://x/y.jpg" in str(view.to_components())
+async def test_card_with_photo_and_rating():
+    view = checked(cards.card_view("X", ad(7, thumb_url="https://x/y.jpg"), NOW, "down"))
+    assert "https://x/y.jpg" in str(view.to_components()[0]["components"][0])  # the photo comes first
     assert view.is_finished()  # the library must not collect hundreds of these a day
     link, up, down = view.children[0].children[-1].children
     assert (link.url, up.custom_id, down.custom_id) == (ad(7).url, "fb:7:up", "fb:7:down")

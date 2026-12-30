@@ -47,7 +47,7 @@ Run these in the project folder. In Git Bash, `docker` may need `export PATH="$P
 | Back up now | `docker compose exec -T watcher python -m watcher backup` |
 | Apply `config/settings.yaml` | `docker compose restart` |
 | Apply `.env` | `docker compose up -d --force-recreate` |
-| Deploy a code change (then update the release page) | `docker compose up -d --build`, right after merging: `config/` is mounted live, and older code stops at a setting it does not know |
+| Deploy a code change (then update the release page) | See "Deploy to the laptop" |
 | Restore | See `docs/deployment.md`; the service must be stopped |
 
 - `search add` checks the link with one live request. The next scheduled run then sends a header and up to `--starter` cards (default 25). A price range in the link becomes the price rule; the flags override it.
@@ -62,6 +62,20 @@ Read the live database, read-only:
 ```powershell
 docker compose exec -T watcher python -c "import sqlite3; c=sqlite3.connect('file:/data/watcher.db?mode=ro', uri=True); [print(r) for r in c.execute('SELECT id, started_at, outcome, new_ads, notified, error FROM runs ORDER BY id DESC LIMIT 10')]"
 ```
+
+## Deploy to the laptop
+
+The live folder is on the owner's laptop, reached over Tailscale and SSH. Addresses and keys are in Claude's memory for this project, not here, because this repository is public. Run the `docker compose` commands above in that folder.
+
+1. Run the tests, commit, and copy the commit over: `git bundle create`, `scp`, then `git pull --ff-only <bundle> main` in the live folder.
+2. Keep the running version: `docker tag kleinanzeigen-watcher:local kleinanzeigen-watcher:previous`.
+3. `docker compose build` while the old version keeps running. Over SSH, Docker cannot read its Windows login store and stops with "error getting credentials". Point `DOCKER_CONFIG` to a folder whose `config.json` is `{"credHelpers":{"unused.invalid":"none"}}`.
+4. `docker compose stop`, then `docker compose run --rm watcher backup`, then `docker compose up -d`. Build before you stop, and do not leave merged code unbuilt: `config/` is mounted live, and older code stops at a setting it does not know.
+5. Watch the log until a run ends with `"outcome": "ok"`.
+
+To go back: tag `previous` as `local`, then `docker compose up -d --no-build`.
+
+To rehearse first, run the new image beside the live one with its own volume holding a copy of a backup, a test bot, and `tests/shop.py` as the site. **Never use the live bot token for that while the Discord version is live.**
 
 ## Database
 

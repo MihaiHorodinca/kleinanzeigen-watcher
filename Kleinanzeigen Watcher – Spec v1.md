@@ -457,7 +457,7 @@ Done when: a test cuts the connection during a send, and the message arrives exa
 
 - **Server:** one private server. Everyone in it may do everything. Designed for the phone first.
 - **Channels:** one per search, created when the search is saved and renamed with it, plus `#control`. A paused search keeps its channel. An archived one moves to the category "Archive", and back when restored. The bot never deletes a channel.
-- **Cards:** the same ads and text as in Telegram, a photo, and the buttons Open, 👍 and 👎. Every match gets its own card, however many arrive at once, with a normal notification. One card per ad, also when several searches match it.
+- **Cards:** the same ads and text as in Telegram, a large photo above the text (chosen from two looks on real cards), and the buttons Open, 👍 and 👎. Every match gets its own card, however many arrive at once, with a normal notification. One card per ad, also when several searches match it.
 - **Ratings:** shared, the latest counts. Who tapped is stored.
 - **Control panel:** one pinned message in `#control` with the last run, today's numbers and all searches, and the buttons New search, Open a search, Check now and Pause/Resume. Alerts go to `#control`.
 - **New search:** a form (words or a link, maximum price, place, radius), then a draft only that person sees, with result count, three examples and dropdowns for category, material, colour and condition.
@@ -519,6 +519,7 @@ Plus `config/taste.md` (styles, materials, per-category wishes, things to avoid)
 **V2 backlog**
 
 - Small ideas, not planned (2026-12-23): a per-search switch that requires a search word in the title; silent messages at night; a message after the watcher was offline; skipping reposted ads.
+- A better card design (2026-12-30): the owner finds the first Discord card good enough to start with, not final.
 - Notifications by tag, once the taste scorer runs (2026-12-30): notify only for chosen tags instead of for every ad.
 - Account actions through the logged-in home-server Chrome (dedicated profile, debug port on localhost, Playwright `connect_over_cdp`, shared lock): 💾 save to the Merkliste, ✉️ draft a German message and send it only after the owner taps Send.
 - Session-expiry check with a Telegram ping to log in again by hand.

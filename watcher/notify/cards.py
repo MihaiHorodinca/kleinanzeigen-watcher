@@ -91,22 +91,16 @@ def card_text(search_name: str, ad: AdSummary, now: datetime) -> str:
 
 
 def card_view(search_name: str, ad: AdSummary, now: datetime, rating: str | None = None, *,
-              photo: bool = True, large: bool = False) -> ui.LayoutView:
+              photo: bool = True) -> ui.LayoutView:
     """`bot.py` handles the buttons by their ID, so they still work after a restart."""
     text = ui.TextDisplay(card_text(search_name, ad, now))
-    url = ad.thumb_url if photo else None
-    if url and large:
-        body = [ui.MediaGallery(discord.MediaGalleryItem(url)), text]
-    elif url:
-        body = [ui.Section(text, accessory=ui.Thumbnail(url))]
-    else:
-        body = [text]
+    pictures = [ui.MediaGallery(discord.MediaGalleryItem(ad.thumb_url))] if ad.thumb_url and photo else []
 
     def rate(value: str, icon: str) -> ui.Button:
         chosen = discord.ButtonStyle.success if rating == value else discord.ButtonStyle.secondary
         return ui.Button(emoji=icon, style=chosen, custom_id=f"fb:{ad.ad_id}:{value}")
 
-    return fixed(ui.Container(*body, ui.ActionRow(
+    return fixed(ui.Container(*pictures, text, ui.ActionRow(
         ui.Button(label="Open", emoji="🔗", url=ad.url), rate("up", "👍"), rate("down", "👎"))))
 
 
