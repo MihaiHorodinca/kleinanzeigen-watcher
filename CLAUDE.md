@@ -30,6 +30,7 @@ If documents disagree, trust the code, then this file and `README.md`, then the 
 - **Live requests to the site only when needed.** Tests are offline. `search add`, `collect` and `collect --dry-run` all fetch real pages.
 - **One running copy.** Two services with the same bot token break each other, also across machines.
 - **Never print, log or commit `.env`.** It holds the bot token, the server ID, the DeepSeek key and the owner's home coordinates (`HOME_LOCATION`). Never write the home address, its postcode or the owner's taste description anywhere in the repository.
+- **Secrets come from the owner's private repository `secrets`** (`C:\Users\Mihai\Projects\secrets`; read its `README.md` first). `.env` is a copy its script writes: never edit it by hand, never display a value, and let the owner enter new ones.
 - **Do not write to the live database by hand.** Use the bot or the CLI, because criteria changes must also write a version row.
 - **`docker compose down -v` deletes the database.** Never run it without the owner's explicit yes.
 - **Ask before anything that messages the owner or changes their searches**, unless they asked for it.
@@ -48,7 +49,7 @@ Run these in the project folder. In Git Bash, `docker` may need `export PATH="$P
 | Replace it (UTF-8 text on standard input) | `docker compose exec -T watcher python -m watcher taste set` |
 | Back up now | `docker compose exec -T watcher python -m watcher backup` |
 | Apply `config/settings.yaml` | `docker compose restart` |
-| Apply `.env` | `docker compose up -d --force-recreate` |
+| Apply a changed secret | Send the encrypted file to the laptop and run `put` there (`secrets` repository, "Sending secrets to the laptop"), then `docker compose up -d --force-recreate` |
 | Deploy a code change (then update the release page) | See "Deploy to the laptop" |
 | Restore | See `docs/deployment.md`; the service must be stopped |
 

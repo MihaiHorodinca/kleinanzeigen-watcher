@@ -81,7 +81,7 @@ docker compose run --rm watcher restore /backups/watcher-2026-12-23.db --force
 docker compose up -d
 ```
 
-The replaced database is kept in the volume as `watcher.before-restore`. Copy `.env` somewhere safe yourself, because backups do not include it.
+The replaced database is kept in the volume as `watcher.before-restore`. Backups do not include `.env`. The owner's is kept encrypted in a private repository (see `CLAUDE.md`); otherwise, copy it somewhere safe yourself.
 
 ## Windows: keeping it running
 
