@@ -524,12 +524,12 @@ Rough cost for 250 ads a day with four photos each (about 7,000 tokens in, 400 o
 - The 69 old ratings are real and serve as the first test.
 - The "Why?" button stays. Its answers are only stored for now.
 
-DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start/pricing) on 2026-12-30, not tried yet:
+DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start/pricing) on 2026-12-30:
 
 | Fact | Consequence |
 | --- | --- |
 | Only `deepseek-flash` reads images ([guide](https://api-docs.deepseek.com/guides/vision/)), up to 1,024 tokens each | `deepseek-v4-pro` is no option |
-| $0.15 in and $0.60 out per million tokens, double at 01:00–04:00 and 06:00–10:00 UTC on weekdays | About $11 a month at the volume above, $21 if everything ran at peak times |
+| $0.15 in and $0.60 out per million tokens, double at 01:00–04:00 and 06:00–10:00 UTC on weekdays | See the measured cost under "Result of the test" |
 | [JSON mode](https://api-docs.deepseek.com/guides/json_mode) has no fixed schema and can return blanks | We check every answer and retry |
 | An image can be refused by its content review | Such an ad goes out without a score |
 
@@ -543,6 +543,23 @@ DeepSeek, from its [API documentation](https://api-docs.deepseek.com/quick_start
 2. **Build and deploy.** Score line, ratings, "Why?", taste form and wishes go live together. All ads still notify.
 3. **Trial, about a week.** The new ratings are compared with the scores. They are the fairer check, because the cut-off was chosen on the old ones.
 4. **Quiet low scores.** Only after the owner agrees to the result: ads below the cut-off are posted silently. An ad marked 💰 always notifies.
+
+**Result of the test (step 1, 2026-12-30).** 69 rated ads, each with one photo and the short text, all answered with valid JSON.
+
+| Variant | 👍 kept (score 3 or more) | 👎 below the cut-off | Tokens in / out per ad |
+| --- | --- | --- | --- |
+| No thinking | 35 of 38 | 19 of 31 | 896 / 41 |
+| Thinking `low` | 33 of 38 | 22 of 31 | 921 / 234 |
+| Thinking `high` | 35 of 38 | 21 of 31 | 921 / 228 |
+| Thinking `low`, no taste description | 36 of 38 | 5 of 31 | 783 / 270 |
+
+- The target is met without thinking, which is also the cheapest. We use that, with a cut-off at 3 to start.
+- The result is flattering: the description was written from the same ratings. The trial week is the real check.
+- The description does the work. Several misses are errors in the draft, not in the model.
+- 💰 came up for 28 of 69 ads, far too often. The instruction must be stricter before a bargain may override a low score.
+- Reasons ran up to 160 characters: longer ones are cut, not rejected.
+- DeepSeek loads the photos by link. An answer took about 3 seconds with one photo, about 5 with four large ones.
+- Four large photos and a long text: about 4,560 tokens in, 45 out, or $0.0007 per ad off-peak and $0.0013 at peak. For 250 ads a day that is about $5 to $10 a month, less with the smaller photo size the card uses.
 
 **Scoring one ad.** It happens in `_AdPages.prepare`, after the ad's page and the second check of the block words, so nothing rejected costs money. The request holds the taste description, the search's name and wishes, title, price, text, attributes and up to four photos as links. The AI first judges whether this is the kind of thing the search is for, then taste, then price. The answer is JSON with `score` (0–10), `reason` (one sentence, English, at most 140 characters) and `bargain` (true or false). It is checked, and asked for once more if it is blank or wrong. Ad texts are written by strangers: they are passed as data, and the worst a manipulated text can do is get a wrong score.
 
