@@ -467,7 +467,7 @@ Done when: a test cuts the connection during a send, and the message arrives exa
 
 ## Card design
 
-**Decided 2026-12-30, not built yet.** The card should let people decide "open or skip" in about two seconds on the phone.
+**Decided and built 2026-12-30.** The card should let people decide "open or skip" in about two seconds on the phone.
 
 - **Order:** price in large text, title, district with distance step and "Versand" or "Händler" where they apply, photos, one line with condition, material and size, the first 300 characters of the description, buttons Open, 👍, 👎.
 - **Photos:** one large, up to three small below.

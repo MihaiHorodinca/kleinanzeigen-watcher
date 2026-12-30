@@ -1,16 +1,18 @@
 """What messages look like. Pure functions; every dynamic text is escaped here."""
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import datetime
 
 import discord
 from discord import ui
 
-from ..config import BERLIN
+from ..distance import Point, step
 from ..models import AdSummary, PriceType, Search, SearchState
 
-SNIPPET_LIMIT = 160
+TEXT_LIMIT = 300  # characters of the description
+PHOTOS = 4  # one large, the others small below
 OPTIONS = 25  # entries Discord allows in one dropdown
 LISTED = 40   # searches the panel spells out; more would not fit in one message
 ICONS = {SearchState.ACTIVE: "🟢", SearchState.PAUSED: "⏸", SearchState.ARCHIVED: "🗄"}
@@ -53,15 +55,6 @@ def range_text(low: int | None, high: int | None) -> str:
     return f"{euros(low)} – {euros(high)}"
 
 
-def date_text(when: datetime, now: datetime, *, date_only: bool = False) -> str:
-    local = when.astimezone(BERLIN)
-    days = (now.astimezone(BERLIN).date() - local.date()).days
-    if days not in (0, 1):
-        return f"{local:%d.%m.}"
-    day = "Gestern" if days else "Heute"
-    return day if date_only else f"{day} {local:%H:%M}"
-
-
 def ago(when: datetime) -> str:
     """Discord keeps this current by itself, in the reader's own time zone."""
     return discord.utils.format_dt(when, "R")
@@ -69,39 +62,61 @@ def ago(when: datetime) -> str:
 
 # ---------------------------------------------------------------- the card of one ad
 
-def card_text(search_name: str, ad: AdSummary, now: datetime) -> str:
-    place = clip(ad.location_text, 150)
-    if ad.distance_km is not None:
-        distance = f"{ad.distance_km:g}".replace(".", ",") + " km"
-        place = f"{place} ({distance})" if place else distance
-    details = [
-        price_text(ad),
-        place,
-        date_text(ad.posted_at, now, date_only=ad.posted_date_only) if ad.posted_at else "",
-        "Versand möglich" if ad.shipping else "",
-    ]
-    lines = [
-        f"🔎 {esc(clip(search_name, 60))}",
-        f"**{esc(clip(ad.title, 300))}**",
-        esc(" · ".join(d for d in details if d)),
-    ]
-    if snippet := clip(ad.snippet, SNIPPET_LIMIT):
-        lines.append(f"Snippet: {esc(snippet)}")
-    return "\n".join(lines)
+_SIDE = r"(\d{1,3}(?:,\d)?)\s*(?:cm)?"
+_SIZE = re.compile(rf"(?<!\d){_SIDE}\s*[x×*]\s*{_SIDE}(?:\s*[x×*]\s*{_SIDE})?(?<=cm)", re.IGNORECASE)
+_NAMED_SIDE = re.compile(r"\b(Breite|Höhe|Tiefe|Länge|Durchmesser)\W{0,3}(?:ca\W{0,2})?(\d{1,3}(?:,\d)?)\s*cm", re.IGNORECASE)
 
 
-def card_view(search_name: str, ad: AdSummary, now: datetime, rating: str | None = None, *,
-              photo: bool = True) -> ui.LayoutView:
+def size_text(description: str) -> str:
+    """`80 × 40 × 90 cm` or `Breite 80, Höhe 90 cm`, if the seller wrote it. Without "cm" it could be anything."""
+    if m := _SIZE.search(description):
+        return " × ".join(side for side in m.groups() if side) + " cm"
+    sides = {name.capitalize(): cm for name, cm in reversed(_NAMED_SIDE.findall(description))}  # the first of each wins
+    return ", ".join(f"{name} {cm}" for name, cm in reversed(sides.items())) + " cm" if sides else ""
+
+
+def photos(ad: AdSummary) -> tuple[str, ...]:
+    return (ad.photos or ((ad.thumb_url,) if ad.thumb_url else ()))[:PHOTOS]
+
+
+def head_text(ad: AdSummary, home: Point | None) -> str:
+    """First on the card, so it is also what a phone notification shows."""
+    place = re.sub(r"^\d{5}\s*", "", clip(ad.location_text, 100))
+    if home and ad.position:
+        far = step(home, ad.position)
+    else:  # from the middle of the search's own place
+        far = "" if ad.distance_km is None else f"{ad.distance_km:g}".replace(".", ",") + " km"
+    details = [place, far, "Versand" if ad.shipping else "", "Händler" if ad.commercial else ""]
+    return "\n".join([f"## {price_text(ad)}", f"**{esc(clip(ad.title, 200))}**", esc(" · ".join(d for d in details if d))])
+
+
+def body_text(ad: AdSummary) -> str:
+    facts = [ad.attributes.get("Zustand", ""), ad.attributes.get("Material", ""), size_text(ad.description)]
+    lines = [esc(clip(" · ".join(f for f in facts if f), 200)), esc(clip(ad.description or ad.snippet, TEXT_LIMIT))]
+    return "\n".join(line for line in lines if line)
+
+
+def card_view(ad: AdSummary, home: Point | None, rating: str | None = None, *, photo: bool = True) -> ui.LayoutView:
     """`bot.py` handles the buttons by their ID, so they still work after a restart."""
-    text = ui.TextDisplay(card_text(search_name, ad, now))
-    pictures = [ui.MediaGallery(discord.MediaGalleryItem(ad.thumb_url))] if ad.thumb_url and photo else []
+    items: list[ui.Item] = [ui.TextDisplay(head_text(ad, home))]
+    if photo and (urls := photos(ad)):
+        items.append(_gallery(urls[:1]))
+        if urls[1:]:
+            items.append(_gallery(urls[1:]))
+    if body := body_text(ad):
+        items.append(ui.TextDisplay(body))
 
     def rate(value: str, icon: str) -> ui.Button:
         chosen = discord.ButtonStyle.success if rating == value else discord.ButtonStyle.secondary
         return ui.Button(emoji=icon, style=chosen, custom_id=f"fb:{ad.ad_id}:{value}")
 
-    return fixed(ui.Container(*pictures, text, ui.ActionRow(
-        ui.Button(label="Open", emoji="🔗", url=ad.url), rate("up", "👍"), rate("down", "👎"))))
+    items.append(ui.ActionRow(ui.Button(label="Open", emoji="🔗", url=ad.url), rate("up", "👍"), rate("down", "👎")))
+    free = ad.price_type is PriceType.FREE
+    return fixed(ui.Container(*items, accent_colour=discord.Colour.green() if free else None))
+
+
+def _gallery(urls: tuple[str, ...]) -> ui.MediaGallery:
+    return ui.MediaGallery(*(discord.MediaGalleryItem(url) for url in urls))
 
 
 def fixed(*items: ui.Item) -> ui.LayoutView:

@@ -8,6 +8,17 @@ from watcher.models import AdSummary, FetchResult, NewSearch, ParsedPage, PriceT
 from watcher.notify.base import SendError
 from watcher.storage import repo
 
+def ad_html(title: str, text: str = "Schöne Kommode", details: dict[str, str] | None = None,
+            position: tuple[float, float] | None = (50.94, 6.96)) -> str:
+    """An ad's own page, reduced to what the parser reads, in the site's markup."""
+    geo = "".join(f'<meta property="og:{k}" content="{v}">' for k, v in zip(("latitude", "longitude"), position or ()))
+    rows = "".join(f'<li class="addetailslist--detail">\n {k}\n <span class="addetailslist--detail--value">\n {v}</span></li>'
+                   for k, v in (details or {}).items())
+    return (f'<head>{geo}</head><div id="viewad-main"><h1 id="viewad-title" class="boxedarticle--title">\n {title}</h1>'
+            f'<div id="viewad-details"><div class="addetailslist">{rows}</div></div>'
+            f'<p id="viewad-description-text" class="text-force-linebreak">{text}</p></div>')
+
+
 LINK = "https://www.kleinanzeigen.de/s-koeln/sortierung:neuste/{}/k0l945r10"
 
 
@@ -24,7 +35,9 @@ class FakeSite:
         self.pages: dict[str, list[list[AdSummary]]] = {}
         self.status = 200
         self.error: Exception | None = None
-        self.requests: list[str] = []
+        self.requests: list[str] = []  # searches only
+        self.ad_requests: list[str] = []
+        self.ad_pages: dict[str, str | int | Exception] = {}  # by ad ID: HTML, a status or an error
         self.parse_errors = 0
         self.hook = None
         monkeypatch.setattr("watcher.collector.collect.parse_page", self._parse)
@@ -36,6 +49,13 @@ class FakeSite:
         pass
 
     async def get(self, url: str) -> FetchResult:
+        if "/s-anzeige/" in url:
+            ad_id = url.split("/")[-1].split("-")[0]
+            self.ad_requests.append(ad_id)
+            answer = self.ad_pages.get(ad_id, ad_html(f"Kommode {ad_id}"))
+            if isinstance(answer, Exception):
+                raise answer
+            return FetchResult(answer, "", url) if isinstance(answer, int) else FetchResult(200, answer, url)
         self.requests.append(url)
         if self.hook:
             await self.hook(url)
@@ -55,6 +75,7 @@ class FakeSite:
 class FakeNotifier:
     def __init__(self):
         self.cards: list[str] = []
+        self.ads: list[AdSummary] = []
         self.texts: list[str] = []
         self.refreshed = 0
         self.fail: SendError | None = None
@@ -68,7 +89,9 @@ class FakeNotifier:
         return self.attempts
 
     async def send_card(self, search_id, ad):
-        return await self._send(self.cards, ad.ad_id)
+        message_id = await self._send(self.cards, ad.ad_id)
+        self.ads.append(ad)
+        return message_id
 
     async def send_text(self, search_id, text):
         return await self._send(self.texts, text)

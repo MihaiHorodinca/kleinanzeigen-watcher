@@ -51,7 +51,7 @@ async def test_service_starts_runs_backs_up_and_stops_cleanly(tmp_path, monkeypa
     events = []
 
     class Bot(FakeNotifier):
-        def __init__(self, *_):
+        def __init__(self, *_, **__):
             super().__init__()
 
         async def start(self):

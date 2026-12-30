@@ -6,24 +6,28 @@ import logging
 import random
 from collections.abc import Callable
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from . import health
 from .collector.check import Checked, check
 from .collector.collect import Blocked, collect, store
-from .collector.fetch import FetchError, HttpFetcher, Pacer
+from .collector.details import load_ad
+from .collector.fetch import Fetcher, FetchError, HttpFetcher, Pacer
 from .collector.links import LinkError, Query
 from .collector.preview import Preview, preview
 from .config import BERLIN, Settings
-from .models import AdSummary, RunStats, Search
+from .models import AdSummary, MatchStatus, Queued, RunStats, Search
 from .notify.base import Notifier
 from .notify.sender import flush
+from .rules import block_words
 from .storage import repo
 from .storage.db import Database
 
 log = logging.getLogger(__name__)
 run_id_var: ContextVar[int | None] = ContextVar("run_id", default=None)
 RESEND_SECONDS = (30, 60, 120, 300, 600)  # after an outage; the last one repeats
+AD_PAGE_FAILURES = 3  # in a row; then most likely the connection is down
 MAX_SLEEP = 30  # re-check the wall clock often, so a resend is not late after the PC slept
 
 
@@ -110,22 +114,36 @@ class Watcher:
                 log.info("run skipped, backing off", extra={"run_id": stats.run_id})
             else:
                 stats = await self._collect_all()
-        if stats.outcome == "skipped":
-            await self.send_queued()
-        else:
-            stats.notified = await self.send_queued()
-            async with self.db.tx() as conn:
-                await conn.execute("UPDATE runs SET notified=? WHERE id=?", (stats.notified, stats.run_id))
+            if stats.outcome == "skipped":
+                await self.send_queued()
+            else:
+                await self._deliver(stats)
+                await repo.finish_run(self.db, stats)
         if self.notifier:
             await self.notifier.refresh()
         return stats
 
-    async def send_queued(self, *, resend: bool = False) -> int:
+    async def _deliver(self, s: RunStats) -> None:
+        """Send the matches, each with what its own page adds. Many of them take minutes."""
+        if s.outcome == "blocked":
+            s.notified = await self.send_queued()
+            return
+        async with self._fetcher() as fetcher:
+            pages = _AdPages(self, fetcher, s)
+            s.notified = await self.send_queued(prepare=pages.prepare)
+        if pages.blocked:
+            s.outcome, s.error = "blocked", str(pages.blocked)
+            await health.blocked(self.db, s.error)
+            s.notified += await self.send_queued()  # the alert
+        elif s.outcome == "ok":
+            await repo.kv_set(self.db, block_streak=None, backoff_until=None)
+
+    async def send_queued(self, *, resend: bool = False, prepare=None) -> int:
         """Send what is queued. If the connection fails, keep trying in the background."""
         if self.notifier is None:
             return 0
         async with self._sending:
-            done = await flush(self.db, self.notifier, resend=resend)
+            done = await flush(self.db, self.notifier, resend=resend, prepare=prepare)
             if done.outage is None:
                 self._outages, self._resend_at = 0, None
             else:
@@ -210,3 +228,52 @@ class Watcher:
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
+class _AdPages:
+    """Completes one run's matches from their own pages. After a block it asks for nothing more."""
+
+    def __init__(self, watcher: Watcher, fetcher: Fetcher, stats: RunStats):
+        self.db, self.rules = watcher.db, watcher.settings.global_rules
+        self._fetcher, self._stats = fetcher, stats
+        self.blocked: Blocked | None = None
+        self._failures = 0
+
+    async def prepare(self, q: Queued) -> Queued | None:
+        """The match with its page, or as it is when the page can't be had. None: no card."""
+        ad = q.ad
+        if ad.page_state or self.blocked or self._failures >= AD_PAGE_FAILURES:
+            return q
+        self._stats.pages_fetched += 1
+        try:
+            page = await load_ad(self._fetcher, ad)
+        except Blocked as e:
+            self.blocked = e
+            return q
+        except FetchError as e:
+            self._failures += 1
+            log.warning("ad page failed", extra={"ad": ad.ad_id, "error": str(e)})
+            await repo.save_page(self.db, ad.ad_id, "failed")
+            return q
+        self._failures = 0
+        if page is None:
+            log.info("ad is gone", extra={"ad": ad.ad_id})
+            await repo.save_page(self.db, ad.ad_id, "gone")
+            await repo.drop(self.db, q, MatchStatus.GONE)
+            return None
+        await repo.save_page(self.db, ad.ad_id, "ok", page)
+        ad = replace(ad, page_state="ok", description=page.description, attributes=page.attributes, position=page.position)
+        return await self._judge(replace(q, ad=ad))
+
+    async def _judge(self, q: Queued) -> Queued | None:
+        """The block words once more, now that the whole description is known."""
+        while True:
+            search = await repo.get_search(self.db, q.search_id)
+            reject = block_words(replace(q.ad, snippet=q.ad.description or q.ad.snippet), search, self.rules)
+            if not reject:
+                return q
+            self._stats.rejected += 1
+            other = await repo.drop(self.db, q, MatchStatus.REJECTED, reject.rule, reject.detail)
+            if other is None:
+                return None
+            q = replace(q, search_id=other)

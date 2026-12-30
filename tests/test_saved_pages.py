@@ -1,16 +1,18 @@
 """Tests on saved pages (kommode_*): the site's real markup, with made-up ads in it."""
+from dataclasses import replace
 import re
 
 import httpx
 import pytest
 
+from tests.helpers import ad_html
 from tests.test_parse import FIXTURES, NOW, berlin, card, html, page
 from tests.test_service import SITE as BASE, fetcher, redirect
 from watcher.collector.check import check, differences
 from watcher.collector.links import COLOUR, CONDITION, MATERIAL, LinkError, page_url, parse_link, read_link
-from watcher.collector.parse import parse_filters, parse_page
+from watcher.collector.parse import parse_ad, parse_filters, parse_page
 from watcher.collector.preview import preview
-from watcher.models import AdSummary, Choice, FetchResult, PageFilters, ParsedPage, PriceType
+from watcher.models import AdPage, AdSummary, Choice, FetchResult, PageFilters, ParsedPage, PriceType
 
 B = "https://www.kleinanzeigen.de"
 SITE = f"{B}/s-anzeige/"
@@ -83,7 +85,23 @@ REAL_CARDS = [
 
 @pytest.mark.parametrize(("name", "expected"), REAL_CARDS, ids=lambda v: getattr(v, "ad_id", v))
 def test_real_card(name, expected):
-    assert card(name, expected.ad_id) == expected
+    found = card(name, expected.ad_id)
+    assert found.photos[0] == found.thumb_url  # the card shows them in the seller's order
+    assert replace(found, photos=()) == expected
+
+
+def test_photos_and_commercial_sellers():
+    cards = page("kommode_plain").cards
+    assert sum(c.commercial for c in cards) == 8 and max(len(c.photos) for c in cards) == 38
+    assert all(c.photos and all(p.endswith("rule=$_59.AUTO") for p in c.photos) for c in cards)
+
+
+def test_an_ads_own_page():
+    p = parse_ad(ad_html("Kommode &amp; mehr", "Zeile 1<br>Zeile 2", {"Zustand": "Gut"}, (50.9, 7.1)))
+    assert p == AdPage("Kommode & mehr", "Zeile 1 Zeile 2", {"Zustand": "Gut"}, (50.9, 7.1))
+    assert parse_ad(ad_html("x", position=None)).position is None
+    assert parse_ad("<title>Error</title>An error occurred") == AdPage()
+    assert parse_ad("<title>x</title><div id='captcha-box'></div>").is_blocked
 
 
 @pytest.mark.parametrize(("name", "cards", "total", "chips"), [

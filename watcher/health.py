@@ -24,17 +24,20 @@ async def crash(db: Database, where: str, error: BaseException) -> None:
     await alert(db, "crash", f"{where} failed: {type(error).__name__}. Details are in the log. The watcher keeps running.")
 
 
+async def blocked(db: Database, reason: str) -> None:
+    """Wait longer after every block in a row, and say so right away."""
+    streak = int(await repo.kv_get(db, "block_streak") or 0) + 1
+    minutes = BACKOFF_MINUTES[min(streak, len(BACKOFF_MINUTES)) - 1]
+    await repo.kv_set(db, block_streak=str(streak),
+                      backoff_until=repo.ts(repo.now_utc() + timedelta(minutes=minutes)))
+    again = f", {streak} times in a row" if streak > 1 else ""
+    await alert(db, "blocked", f"Kleinanzeigen blocked the watcher{again} ({reason}). Nothing is checked until "
+                               f"the next try in {minutes} min.")
+
+
 async def after_run(db: Database, s: RunStats) -> None:
     if s.outcome == "blocked":
-        streak = int(await repo.kv_get(db, "block_streak") or 0) + 1
-        minutes = BACKOFF_MINUTES[min(streak, len(BACKOFF_MINUTES)) - 1]
-        await repo.kv_set(db, block_streak=str(streak),
-                          backoff_until=repo.ts(repo.now_utc() + timedelta(minutes=minutes)))
-        if streak >= 2:
-            await alert(db, "blocked", f"Kleinanzeigen blocked {streak} runs in a row ({s.error}). "
-                                       f"Next try in {minutes} min.")
-    elif s.outcome == "ok":
-        await repo.kv_set(db, block_streak=None, backoff_until=None)
+        await blocked(db, s.error or "")
 
     total = s.cards_parsed + s.parse_errors
     if total and s.parse_errors / total > DRIFT_SHARE:

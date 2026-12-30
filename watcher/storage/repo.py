@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import aiosqlite
 
-from ..models import AdSummary, MatchStatus, NewSearch, PriceType, Queued, RunStats, Search, SearchState
+from ..models import AdPage, AdSummary, MatchStatus, NewSearch, PriceType, Queued, RunStats, Search, SearchState
 from .db import Database
 
 
@@ -167,7 +167,9 @@ def _ad(r: aiosqlite.Row) -> AdSummary:
         ad_id=r["ad_id"], url=r["url"], title=r["title"], price_eur=r["price_eur"],
         price_type=PriceType(r["price_type"]), location_text=r["location_text"], distance_km=r["distance_km"],
         posted_at=parse_ts(r["posted_at"]), posted_date_only=bool(r["posted_date_only"]), snippet=r["snippet"],
-        thumb_url=r["thumb_url"], shipping=bool(r["shipping"]))
+        thumb_url=r["thumb_url"], shipping=bool(r["shipping"]), commercial=bool(r["commercial"]),
+        photos=tuple(json.loads(r["photos_json"])), page_state=r["page_state"], description=r["description"],
+        attributes=json.loads(r["attributes_json"]), position=(r["lat"], r["lon"]) if r["lat"] is not None else None)
 
 
 async def known_ids(db: Database, search_id: int, ad_ids: Iterable[str]) -> set[str]:
@@ -188,10 +190,22 @@ async def upsert_ad(conn, ad: AdSummary, now: datetime) -> None:
     n = ts(now)
     await conn.execute(
         "INSERT INTO ads (ad_id,url,title,price_eur,price_type,location_text,distance_km,shipping,posted_at,"
-        "posted_date_only,snippet,thumb_url,first_seen_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "posted_date_only,snippet,thumb_url,commercial,photos_json,first_seen_at,last_seen_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(ad_id) DO UPDATE SET last_seen_at=excluded.last_seen_at",
         (ad.ad_id, ad.url, ad.title, ad.price_eur, ad.price_type.value, ad.location_text, ad.distance_km,
-         ad.shipping, ts(ad.posted_at), ad.posted_date_only, ad.snippet, ad.thumb_url, n, n))
+         ad.shipping, ts(ad.posted_at), ad.posted_date_only, ad.snippet, ad.thumb_url, ad.commercial,
+         json.dumps(ad.photos), n, n))
+
+
+async def save_page(db: Database, ad_id: str, state: str, page: AdPage | None = None) -> None:
+    """`state`: ok | failed | gone."""
+    p = page or AdPage()
+    lat, lon = p.position or (None, None)
+    async with db.tx() as conn:
+        await conn.execute(
+            "UPDATE ads SET page_state=?, description=?, attributes_json=?, lat=?, lon=? WHERE ad_id=?",
+            (state, p.description, json.dumps(p.attributes, ensure_ascii=False), lat, lon, ad_id))
 
 
 async def insert_match(conn, ad_id: str, search: Search, status: MatchStatus, now: datetime) -> bool:
@@ -274,12 +288,29 @@ async def _match_status(conn, notification_id: int, status: MatchStatus, now: st
         "(SELECT ad_id, search_id FROM notifications WHERE id=? AND kind='match')", (status.value, now, notification_id))
 
 
-async def card(db: Database, ad_id: str) -> tuple[str, AdSummary] | None:
-    """(search name, ad) of the ad's one card."""
+async def card(db: Database, ad_id: str) -> AdSummary | None:
+    """The ad, if it has a card."""
     r = await db.one(
-        "SELECT s.name AS search_name, a.* FROM notifications n JOIN ads a ON a.ad_id=n.ad_id "
-        "JOIN searches s ON s.id=n.search_id WHERE n.kind='match' AND n.ad_id=?", (ad_id,))
-    return (r["search_name"], _ad(r)) if r else None
+        "SELECT a.* FROM notifications n JOIN ads a ON a.ad_id=n.ad_id WHERE n.kind='match' AND n.ad_id=?", (ad_id,))
+    return _ad(r) if r else None
+
+
+async def drop(db: Database, q: Queued, status: MatchStatus, rule: str | None = None, detail: str | None = None) -> int | None:
+    """The queued ad gets no card from this search. If another search also matched it, that one takes over.
+
+    Returns that search's ID. An ad that is gone is gone for all of them.
+    """
+    now = now_utc()
+    async with db.tx() as conn:
+        await set_match(conn, q.ad.ad_id, q.search_id, status, now, rule, detail)
+        other = None if status is MatchStatus.GONE else await db.scalar(
+            "SELECT search_id FROM ad_matches WHERE ad_id=? AND status='duplicate' ORDER BY search_id LIMIT 1", (q.ad.ad_id,))
+        if other:
+            await conn.execute("UPDATE notifications SET search_id=? WHERE id=?", (other, q.id))
+            await set_match(conn, q.ad.ad_id, other, MatchStatus.QUEUED, now)
+        else:
+            await conn.execute("UPDATE notifications SET state='dropped' WHERE id=?", (q.id,))
+    return other
 
 
 # ---------------------------------------------------------------- feedback
@@ -330,7 +361,7 @@ async def day_counts(db: Database, since: datetime) -> dict[str, int]:
     s = ts(since)
     return {
         "new": await db.scalar("SELECT COUNT(DISTINCT ad_id) FROM ad_matches WHERE created_at>=? AND status<>'seen_baseline'", (s,)),
-        "passed": await db.scalar("SELECT COUNT(*) FROM notifications WHERE kind='match' AND created_at>=?", (s,)),
+        "passed": await db.scalar("SELECT COUNT(*) FROM notifications WHERE kind='match' AND state<>'dropped' AND created_at>=?", (s,)),
         "sent": await db.scalar("SELECT COUNT(*) FROM notifications WHERE kind='match' AND state='sent' AND sent_at>=?", (s,)),
     }
 

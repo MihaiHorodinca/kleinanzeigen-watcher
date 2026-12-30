@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from tests.helpers import SETTINGS, ad, add, statuses
+from tests.helpers import SETTINGS, ad, ad_html, add, statuses
 from watcher.collector.collect import is_old
 from watcher.collector.fetch import FetchError
 from watcher.config import BERLIN
@@ -189,7 +189,7 @@ async def test_blocks_back_off_and_alert_once(db, site, watcher, notifier):
         assert (await watcher.run()).outcome == "skipped"
         await repo.kv_set(db, backoff_until=repo.ts(repo.now_utc()))
     assert minutes == [30, 60, 120, 120] and len(site.requests) == 4
-    assert len(notifier.texts) == 1 and "blocked 2 runs" in notifier.texts[0]
+    assert len(notifier.texts) == 1 and "blocked the watcher (HTTP 403)" in notifier.texts[0]  # at the first block
     site.status = 200
     assert (await watcher.run()).outcome == "ok"
     assert await repo.kv_get(db, "block_streak") is None
@@ -381,3 +381,86 @@ async def test_a_run_that_gets_through_resets_the_waiting_time(db, site, watcher
 def test_resend_waiting_times():
     for failures, seconds in enumerate((30, 60, 120, 300, 600, 600, 600)):
         assert seconds * 0.9 <= resend_wait(failures) <= seconds * 1.1
+
+
+# ---------------------------------------------------------------- the ads' own pages
+
+async def test_every_match_is_completed_from_its_page_once(db, site, watcher, notifier):
+    await add(db, max_price_eur=60)
+    site.pages["kommode"] = [[ad(3), ad(2, price_eur=99), ad(1)]]
+    site.ad_pages["3"] = ad_html("Kommode 3", "Aus Eiche.<br>80 x 40 x 90 cm", {"Zustand": "Gut", "Material": "Holz"}, (50.9, 7.0))
+    s = await watcher.run()
+    assert site.ad_requests == ["3", "1"] and s.pages_fetched == 3  # not the rejected one
+    full = notifier.ads[0]
+    assert (full.description, full.position) == ("Aus Eiche. 80 x 40 x 90 cm", (50.9, 7.0))
+    assert full.attributes == {"Zustand": "Gut", "Material": "Holz"}
+    assert await repo.card(db, "3") == full  # a tap on 👍 draws the same card again
+    await watcher.run()
+    assert len(site.ad_requests) == 2
+
+
+async def test_a_deleted_ad_gets_no_card(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(3), ad(2), ad(1)]]
+    site.ad_pages |= {"3": 404, "2": ad_html("Gelöscht Kommode 2")}
+    s = await watcher.run()
+    assert notifier.cards == ["1"] and s.notified == 1 and await repo.queued(db) == []
+    assert await statuses(db) == {"3": "gone", "2": "gone", "1": "notified"}
+
+
+async def test_a_page_that_fails_costs_only_the_details(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(n) for n in range(6, 0, -1)]]
+    site.ad_pages |= {"6": 503, "5": "<html>etwas anderes</html>", "4": FetchError("offline"), "3": 503}
+    s = await watcher.run()
+    assert s.outcome == "ok" and notifier.cards == ["6", "5", "4", "3", "2", "1"]
+    assert site.ad_requests == ["6", "5", "4"]  # three in a row: the connection is probably down
+
+
+async def test_a_block_on_an_ad_page_stops_everything_and_alerts(db, site, watcher, notifier):
+    await add(db)
+    site.pages["kommode"] = [[ad(3), ad(2), ad(1)]]
+    site.ad_pages["2"] = 403
+    s = await watcher.run()
+    assert (s.outcome, s.error, s.notified) == ("blocked", "HTTP 403 on an ad page", 3)
+    assert notifier.cards == ["3", "2", "1"] and site.ad_requests == ["3", "2"]
+    assert "⚠️ Kleinanzeigen blocked the watcher" in notifier.texts[-1]
+    row = await repo.last_run(db)
+    assert (row["outcome"], row["notified"], row["pages_fetched"]) == ("blocked", 3, 3)
+    assert (await watcher.run()).outcome == "skipped" and len(site.requests) == 1
+    await repo.kv_set(db, backoff_until=None)
+    site.pages["kommode"], site.ad_pages["9"] = [[ad(9, minutes_ago=-1)]], 429
+    await watcher.run()
+    assert await repo.kv_get(db, "block_streak") == "2"  # searches that work in between do not reset it
+
+
+async def test_block_words_check_the_whole_description(db, site, watcher, notifier):
+    await add(db, "lampen", block_words=("ikea",), block_in_snippet=True)
+    await add(db, "vintage")
+    await add(db, "retro", block_words=("ikea",))
+    site.pages |= {"lampen": [[ad(2), ad(1)]], "vintage": [[ad(1)]], "retro": [[ad(2)]]}
+    site.ad_pages |= {"1": ad_html("x", "ganz unten: IKEA"), "2": ad_html("x", "ganz unten: IKEA")}
+    sent = []
+
+    async def send_card(search_id, a):
+        sent.append((search_id, a.ad_id))
+        return 1
+    notifier.send_card = send_card
+    await watcher.run()
+    assert sorted(sent) == [(2, "1"), (3, "2")]  # another search that also matched takes over
+    assert (await statuses(db, 1)) == {"1": "rejected_rule", "2": "rejected_rule"}
+    site.pages = {"lampen": [[ad(5, minutes_ago=-1)]], "vintage": [[]], "retro": [[]]}
+    site.ad_pages["5"] = ad_html("x", "IKEA")
+    await watcher.run()
+    assert len(sent) == 2 and await repo.queued(db) == []
+
+
+async def test_pages_are_loaded_even_while_discord_is_unreachable(db, site, watcher, notifier, fast_resend):
+    await add(db)
+    site.pages["kommode"] = [[ad(2), ad(1)]]
+    notifier.fail = SendError("offline", counts=False)
+    await watcher.run()
+    assert site.ad_requests == ["2", "1"]
+    notifier.fail = None
+    await until(lambda: watcher._resender.done())
+    assert [a.page_state for a in notifier.ads] == ["ok", "ok"] and len(site.ad_requests) == 2

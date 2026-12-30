@@ -38,7 +38,7 @@ async def serve() -> None:
     try:
         await repo.close_stale_runs(db)
         watcher = Watcher(db, settings)
-        bot = DiscordBot(token, secrets.server_id, db, settings, watcher.preview, watcher.check)
+        bot = DiscordBot(token, secrets.server_id, db, settings, watcher.preview, watcher.check, home=secrets.home)
         bot.controls, watcher.notifier = watcher, bot
 
         async def maintain() -> None:

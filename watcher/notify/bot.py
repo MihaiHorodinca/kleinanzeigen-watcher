@@ -13,6 +13,7 @@ import aiohttp
 import discord
 
 from ..config import BERLIN, Settings
+from ..distance import Point
 from ..models import AdSummary, Search, SearchState
 from ..storage import repo
 from ..storage.db import Database
@@ -51,9 +52,10 @@ class DiscordBot:
 
     def __init__(self, token: str, server_id: int, db: Database, settings: Settings,
                  preview: Callable[[str], Awaitable[Preview]], check: Callable[[Query], Awaitable[Checked]],
-                 controls: Controls | None = None, *, client: discord.Client | None = None):
+                 controls: Controls | None = None, *, home: Point | None = None,
+                 client: discord.Client | None = None):
         self._token, self.server_id = token, server_id
-        self.db, self.settings, self.controls = db, settings, controls
+        self.db, self.settings, self.controls, self._home = db, settings, controls, home
         self.builder = Builder(db, settings.search_defaults, preview, check)
         # Only the list of servers and channels: buttons and forms arrive without any permission to read messages.
         # No max_ratelimit_timeout: it refuses every request whose limit resets later, even with plenty left,
@@ -195,17 +197,17 @@ class DiscordBot:
     # ------------------------------------------------------------ sending
 
     async def send_card(self, search_id: int, ad: AdSummary) -> int:
-        s, now = await repo.get_search(self.db, search_id), repo.now_utc()
+        s = await repo.get_search(self.db, search_id)
 
         async def send(photo: bool) -> int:
-            return await self._send(s, view=cards.card_view(s.name, ad, now, photo=photo))
+            return await self._send(s, view=cards.card_view(ad, self._home, photo=photo))
         try:
             return await send(True)
         except SendError as e:
-            if not ad.thumb_url or not e.counts:
+            if not cards.photos(ad) or not e.counts:
                 raise
-            # If the photo was not the problem, the text is rejected too and that error counts.
-            log.info("card of ad %s rejected, trying without its photo: %s", ad.ad_id, e)
+            # If the photos were not the problem, the text is rejected too and that error counts.
+            log.info("card of ad %s rejected, trying without its photos: %s", ad.ad_id, e)
             return await send(False)
 
     async def send_text(self, search_id: int | None, text: str) -> int:
@@ -286,17 +288,16 @@ class DiscordBot:
             await failed(i, e)
 
     async def _rate(self, i: discord.Interaction, ad_id: str, rating: str) -> None:
-        card = await repo.card(self.db, ad_id)
-        if card is None or not await repo.add_feedback(self.db, ad_id, rating, i.user.id):
+        ad = await repo.card(self.db, ad_id)
+        if ad is None or not await repo.add_feedback(self.db, ad_id, rating, i.user.id):
             await private(i, "This ad is no longer stored.")
             return
-        now = repo.now_utc()
         try:
-            await i.response.edit_message(view=cards.card_view(*card, now, rating))
+            await i.response.edit_message(view=cards.card_view(ad, self._home, rating))
         except discord.HTTPException as e:
             if e.status != 400 or i.response.is_done():
                 raise
-            await i.response.edit_message(view=cards.card_view(*card, now, rating, photo=False))
+            await i.response.edit_message(view=cards.card_view(ad, self._home, rating, photo=False))
 
     async def _panel_tap(self, i: discord.Interaction, action: str) -> None:
         match action:

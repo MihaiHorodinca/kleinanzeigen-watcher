@@ -25,7 +25,7 @@ For Linux, see [move-to-linux.md](move-to-linux.md).
    ```
 
    That is: view channels, send messages, embed links, attach files, read message history, manage channels, pin messages.
-4. **Copy `.env.example` to `.env`** and fill in the token and the server ID. For the ID, turn on **Settings → Advanced → Developer Mode**, then right-click the server → **Copy Server ID**. Keep this file private: whoever has the token controls the bot.
+4. **Copy `.env.example` to `.env`** and fill in the token and the server ID. For the ID, turn on **Settings → Advanced → Developer Mode**, then right-click the server → **Copy Server ID**. For close, medium and far on the cards, also set `HOME_LOCATION`; the file says how. Keep this file private: whoever has the token controls the bot.
 5. **Start:**
 
    ```powershell

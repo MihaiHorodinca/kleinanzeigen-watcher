@@ -4,20 +4,58 @@ import pytest
 
 from tests.fake_discord import checked, text_of
 from tests.helpers import ad
+from watcher.distance import step
 from watcher.models import PriceType, Search, SearchState
 from watcher.notify import cards
 
 NOW = datetime(2026, 12, 23, 20, 0, tzinfo=UTC)  # 21:00 in Berlin
 
 
-def test_card_text():
-    a = ad(1, title="Messing Stehlampe 70er, Opalglas", price_eur=45, price_type=PriceType.VB,
-           location_text="Ehrenfeld", distance_km=6.0, shipping=True, snippet="Schöne  alte\nStehlampe",
-           posted_at=datetime(2026, 12, 23, 16, 42, tzinfo=UTC))
-    assert cards.card_text("Lamps", a, NOW) == (
-        "🔎 Lamps\n**Messing Stehlampe 70er, Opalglas**\n"
-        "45 € VB · Ehrenfeld (6 km) · Heute 17:42 · Versand möglich\nSnippet: Schöne alte Stehlampe")
-    assert cards.card_text("X", ad(1, posted_at=None), NOW) == "🔎 X\n**Kommode 1**\n50 €"
+HOME = (50.0, 7.0)
+KM = 1 / 111.195  # degrees of latitude
+
+
+def full(**kw):
+    return ad(1, title="Kommode Eiche", price_eur=45, price_type=PriceType.VB, location_text="50823 Ehrenfeld", distance_km=6.0,
+              shipping=True, commercial=True, position=(50.0 + 2 * KM, 7.0), description="Schöne  alte\nKommode, 80x40 cm",
+              attributes={"Zustand": "Gut", "Material": "Holz", "Farbe": "Braun"}, photos=tuple(f"https://x/{n}.jpg" for n in range(6)), **kw)
+
+
+def test_card_from_top_to_bottom():
+    view = checked(cards.card_view(full(), HOME))
+    parts = view.to_components()[0]["components"]
+    assert [p["type"] for p in parts] == [10, 12, 12, 10, 1]
+    assert parts[0]["content"] == "## 45 € VB\n**Kommode Eiche**\nEhrenfeld · 🟢 close · Versand · Händler"
+    assert [len(p["items"]) for p in parts[1:3]] == [1, 3]
+    assert parts[3]["content"] == "Gut · Holz · 80 × 40 cm\nSchöne alte Kommode, 80x40 cm"
+
+
+def test_card_without_its_page_or_photos():
+    a = ad(1, location_text="50823 Ehrenfeld", distance_km=6.5, snippet="Kurz...", thumb_url="https://x/y.jpg")
+    parts = checked(cards.card_view(a, HOME)).to_components()[0]["components"]
+    assert [p["type"] for p in parts] == [10, 12, 10, 1]
+    assert parts[0]["content"].endswith("Ehrenfeld · 6,5 km") and parts[2]["content"] == "Kurz..."
+    bare = checked(cards.card_view(ad(1), None)).to_components()[0]["components"]
+    assert [p["type"] for p in bare] == [10, 1]
+    assert len(checked(cards.card_view(full(), HOME, photo=False)).to_components()[0]["components"]) == 3
+
+
+@pytest.mark.parametrize("km, word", [(0, "close"), (2.9, "close"), (3.1, "medium"), (6.9, "medium"), (7.1, "far")])
+def test_distance_steps(km, word):
+    assert step(HOME, (50.0 + km * KM, 7.0)).endswith(word)
+
+
+@pytest.mark.parametrize("text, size", [
+    ("Maße 80 x 40 x 90 cm", "80 × 40 × 90 cm"), ("120cm x 60cm", "120 × 60 cm"), ("80x200cm groß", "80 × 200 cm"),
+    ("Breite 80 cm, Höhe: ca. 90,5 cm", "Breite 80, Höhe 90,5 cm"), ("Set 2x4 Stück, 10 cm", ""), ("1 x 2 Lampen", ""),
+])
+def test_size(text, size):
+    assert cards.size_text(text) == size
+
+
+def test_only_free_ads_have_a_green_edge():
+    assert [bool(cards.card_view(ad(1, price_type=t), None).to_components()[0].get("accent_color"))
+            for t in (PriceType.FREE, PriceType.VB)] == [True, False]
 
 
 @pytest.mark.parametrize("price, kind, text", [
@@ -28,28 +66,16 @@ def test_price(price, kind, text):
     assert cards.price_text(ad(1, price_eur=price, price_type=kind)) == text
 
 
-@pytest.mark.parametrize("when, date_only, text", [
-    (datetime(2026, 12, 22, 23, 30, tzinfo=UTC), False, "Heute 00:30"),  # already today in Berlin
-    (datetime(2026, 12, 22, 16, 42, tzinfo=UTC), False, "Gestern 17:42"),
-    (datetime(2026, 12, 20, 23, 0, tzinfo=UTC), True, "21.12."),
-    (datetime(2026, 12, 22, 23, 0, tzinfo=UTC), True, "Heute"),
-])
-def test_date(when, date_only, text):
-    assert cards.date_text(when, NOW, date_only=date_only) == text
-
-
 @pytest.mark.parametrize("filler", ["**_~`|>#", "😀", "a" * 7 + " "])
 def test_ad_text_cannot_format_the_card_or_exceed_the_limit(filler):
     long = filler * 1000
-    a = ad(1, title=long, location_text=long, snippet=long, distance_km=12.5, shipping=True, posted_at=NOW, thumb_url="https://x/y.jpg")
-    text = text_of(checked(cards.card_view(long, a, NOW)))
-    assert len(text.replace("\\", "").split("Snippet: ")[1]) <= 160
-    assert "***" not in text
+    a = ad(1, title=long, location_text=long, description=long, distance_km=12.5, shipping=True, attributes={"Zustand": long})
+    text = text_of(checked(cards.card_view(a, None)))
+    assert len(text.split("\n")[-1].replace("\\", "")) <= 300 and "***" not in text
 
 
-async def test_card_with_photo_and_rating():
-    view = checked(cards.card_view("X", ad(7, thumb_url="https://x/y.jpg"), NOW, "down"))
-    assert "https://x/y.jpg" in str(view.to_components()[0]["components"][0])  # the photo comes first
+async def test_rating_buttons():
+    view = checked(cards.card_view(ad(7), None, "down"))
     assert view.is_finished()  # the library must not collect hundreds of these a day
     link, up, down = view.children[0].children[-1].children
     assert (link.url, up.custom_id, down.custom_id) == (ad(7).url, "fb:7:up", "fb:7:down")

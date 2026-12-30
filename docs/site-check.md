@@ -58,3 +58,19 @@ Hand-made pages are `tests/fixtures/synthetic_*.html`.
 ## Rules of the site
 
 `robots.txt` disallows generic bots on search URLs with a sort order, price, seller type or common radius, and the site's terms bar automated access. The owner knows this and accepted it for low-volume personal use.
+
+## An ad's own page
+
+Checked on 2026-12-30 with a handful of requests. `robots.txt` does not exclude `/s-anzeige/` pages.
+
+| Needed | Where | Seen |
+| --- | --- | --- |
+| Title | `#viewad-title` | Yes |
+| Description | `#viewad-description-text`, lines split by `<br>` | Yes, 640 characters where the results page cut at 100 |
+| Condition, material and more | `#viewad-details .addetailslist--detail`: the name as text, the value in `.addetailslist--detail--value` | Yes: Art, Zustand, Marke, Farbe, Material |
+| Position | `og:latitude`, `og:longitude` | Yes, on an ad that shows only its postcode, so expect a rough position |
+| Deleted ad | The page stays, status 200, with "Gelöscht" in the title | Once, on a week-old ad; the exact markup was not saved |
+
+- **All photos and the seller type** (`posterType`) are already in the results page's embedded data (`imageList`, `posterType`), so they need no ad page.
+- **Not seen yet:** 404 or 410, a redirect to another page, a block page here. The code treats the first two as deleted.
+- One request in between got a 280-byte "Error" page with an Akamai reference starting with 30. The status was not recorded. The searches kept working.

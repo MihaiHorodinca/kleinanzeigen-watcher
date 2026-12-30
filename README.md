@@ -22,7 +22,7 @@ Everyone in the server can do everything, and all share the same searches.
 
 | Where | What |
 | --- | --- |
-| A search's channel | One card per matching ad, with **Open**, 👍 and 👎. Ratings are shared: the latest tap counts. |
+| A search's channel | One card per matching ad: price, title, district and distance, up to four photos, condition, material and size if given, and the start of the description. Buttons: **Open**, 👍 and 👎. A green edge means free. Ratings are shared: the latest tap counts. |
 | `#control` | The pinned control panel, and alerts |
 | "Archive" | Channels of archived searches. The bot never deletes a channel. |
 
@@ -32,6 +32,8 @@ Everyone in the server can do everything, and all share the same searches.
 | **Open a search** | Rules, Filters, Pause, Archive or Restore |
 | **Check now** | One check right away |
 | **Pause**, **Resume** | Stop and restart all checking and sending |
+
+**Distance:** 🟢 close is up to 3 km from your home, 🟡 medium up to 7 km, 🔴 far is more, in a straight line. Your home is `HOME_LOCATION` in `.env`; the cards never show it. Without it, they show the distance from the middle of the search's place.
 
 Forms and search settings are visible only to the person who opened them. They expire 14 minutes after the last tap. The bot does not read messages, so you can talk in every channel. To get fewer notifications, mute a channel in Discord; that affects only you.
 
@@ -45,18 +47,19 @@ Forms and search settings are visible only to the person who opened them. They e
 - Block words look at the title only, unless you turn on the description under **Rules**. At least one required word must be in the title or description.
 - A new search sends its newest ads (10–50) once as a starter batch. After that, only ads posted later are sent. The same applies after you change what a search covers, or restore it.
 - Every search judges every ad it finds, but you get at most one card per ad.
-- Every match gets its own card, however many arrive at once.
+- Every match gets its own card, however many arrive at once. Before that, the bot loads the ad's own page, so 70 ads at once take about 7 minutes.
+- An ad that was deleted in the meantime gets no card. If its page can't be loaded, the card comes with what the results page says.
 - If Discord cannot be reached, messages are sent again after 30 seconds, 1, 2, 5 and then every 10 minutes, without asking Kleinanzeigen for anything.
 
 Global settings are in `config/settings.yaml`. Restart after a change: `docker compose restart`.
 
 ## Alerts
 
-Messages with ⚠️ in `#control` report blocks by the site, unreadable pages, 12 hours without any new ad, and internal errors. Each kind comes at most once every 6 hours. After a block the watcher waits 30, 60, then 120 minutes. It never tries to get around one.
+Messages with ⚠️ in `#control` report blocks by the site, unreadable pages, 12 hours without any new ad, and internal errors. Each kind comes at most once every 6 hours. A block is reported the first time it happens; then the watcher waits 30, 60, then 120 minutes. It never tries to get around one.
 
 ## The site's rules
 
-Kleinanzeigen's terms do not allow automated access, and its `robots.txt` excludes generic bots from search pages with a sort order, price or radius. This tool requests such pages. That was accepted knowingly for private use at a low rate: about one page per search every 15 minutes, 3–8 seconds apart, never logged in. The site may block your connection at any time. Do not raise the rate or run it for others.
+Kleinanzeigen's terms do not allow automated access, and its `robots.txt` excludes generic bots from search pages with a sort order, price or radius. This tool requests such pages. That was accepted knowingly for private use at a low rate: about one page per search every 15 minutes, plus the page of each ad that gets a card, one after another, 3–8 seconds apart, never logged in. The ad pages, added on 2026-12-30, roughly double the requests; the owner accepted that. The site may block your connection at any time. Do not raise the rate further or run it for others.
 
 ## Development
 

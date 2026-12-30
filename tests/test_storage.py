@@ -74,5 +74,5 @@ async def test_backup_rotates_and_restores(tmp_path):
 async def test_reopening_does_not_migrate_twice(tmp_path):
     for _ in range(2):
         db = await Database.open(tmp_path / "w.db")
-        assert await db.scalar("SELECT COUNT(*) FROM schema_version") == 2
+        assert await db.scalar("SELECT COUNT(*) FROM schema_version") == 3
         await db.close()

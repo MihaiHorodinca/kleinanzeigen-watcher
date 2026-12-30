@@ -21,6 +21,7 @@ class MatchStatus(StrEnum):
     QUEUED = "notify_queued"
     NOTIFIED = "notified"
     FAILED = "notify_failed"
+    GONE = "gone"  # deleted before its card was sent
 
 
 class SearchState(StrEnum):
@@ -45,6 +46,23 @@ class AdSummary:
     shipping: bool = False
     is_top: bool = False
     is_wanted: bool = False  # the card is marked as a wanted ad ("Gesuch")
+    commercial: bool = False
+    photos: tuple[str, ...] = ()
+    # From the ad's own page; see AdPage
+    page_state: str | None = None  # None: not loaded | ok | failed | gone
+    description: str = ""
+    attributes: dict[str, str] = field(default_factory=dict)
+    position: tuple[float, float] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AdPage:
+    """What the ad's own page adds."""
+    title: str = ""
+    description: str = ""
+    attributes: dict[str, str] = field(default_factory=dict)  # as named on the site, e.g. "Zustand"
+    position: tuple[float, float] | None = None  # latitude, longitude
+    is_blocked: bool = False
 
 
 @dataclass(frozen=True, slots=True)

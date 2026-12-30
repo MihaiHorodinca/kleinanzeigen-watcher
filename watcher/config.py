@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -79,6 +79,7 @@ class Settings(_Strict):
 class Secrets:
     bot_token: SecretStr
     server_id: int
+    home: tuple[float, float] | None = field(default=None, repr=False)  # for the distance on cards
 
 
 @dataclass(frozen=True)
@@ -119,4 +120,8 @@ def load_secrets(env_file: Path = Path(".env")) -> Secrets:
         raise ConfigError("DISCORD_BOT_TOKEN is missing or malformed (see .env.example)")
     if not re.fullmatch(r"[1-9]\d{16,19}", server):
         raise ConfigError("DISCORD_SERVER_ID must be the number of your Discord server (see .env.example)")
-    return Secrets(SecretStr(token), int(server))
+    home = os.environ.get("HOME_LOCATION", "").strip()
+    m = re.fullmatch(r"(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)", home)
+    if home and not m:
+        raise ConfigError("HOME_LOCATION must look like 50.94,6.96, or be empty (see .env.example)")
+    return Secrets(SecretStr(token), int(server), (float(m[1]), float(m[2])) if m else None)

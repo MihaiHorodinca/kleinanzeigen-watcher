@@ -8,13 +8,14 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, date, datetime, time, timedelta
+from typing import NamedTuple
 from urllib.parse import urljoin
 
 from selectolax.lexbor import LexborHTMLParser, LexborNode
 
 from watcher.collector.links import BUILDER_ATTRIBUTES, canonical_name, code_parts
 from watcher.config import BERLIN
-from watcher.models import AdSummary, Choice, PageFilters, ParsedPage, PriceType
+from watcher.models import AdPage, AdSummary, Choice, PageFilters, ParsedPage, PriceType
 
 BASE_URL = "https://www.kleinanzeigen.de"
 
@@ -60,7 +61,7 @@ PHOTO_PREFIX = "https://img.kleinanzeigen.de/"
 PHOTO_RULE_RE = re.compile(r"rule=\$_\d+\.")
 PHOTO_RULE = "rule=$_59."
 
-# Top ads: the page's embedded data has a topAd flag for each result.
+# The page's embedded data has more about each result: top ad, seller, all photos.
 RESULTS_DATA = "astro-island[props*=resultAds]"
 
 # Filters: what the page offers (FilterChips) and what it applied (the search form)
@@ -71,6 +72,14 @@ GLOBAL_FILTER_RE = re.compile(r"globalFilters\[(.+)\]")
 # Link filter -> the hidden input that is filled when the site applied it.
 FLAG_INPUTS = {"anbieter": "posterType", "anzeige": "adType", "versand": "shipping", "paketdienst": "shippingCarrier",
                "direktkaufen": "buyNowEnabled"}
+
+# The ad's own page
+AD_TITLE = "#viewad-title"
+AD_TEXT = "#viewad-description-text"
+AD_ATTRIBUTE = "#viewad-details .addetailslist--detail"
+AD_VALUE = ".addetailslist--detail--value"
+AD_POSITION = ("meta[property='og:latitude']", "meta[property='og:longitude']")
+DELETED = "Gelöscht"  # seen in the title of a deleted ad, whose page otherwise stays
 
 # Posting time
 TIME_RE = re.compile(r"(Heute|Gestern),?\s*(\d{1,2}):(\d{2})")
@@ -99,8 +108,8 @@ def parse_page(html: str, now: datetime) -> ParsedPage:
     if not tree.css_first(RESULTS_LIST):
         return ParsedPage(total_count=_total(tree), chips=chips, is_blocked=_is_blocked(tree))
 
-    top_ids = _top_ids(tree)
-    parsed = [_card(node, now, top_ids) for node in tree.css(CARD)]
+    extras = _extras(tree)
+    parsed = [_card(node, now, extras) for node in tree.css(CARD)]
     cards = [card for card in parsed if card]
     return ParsedPage(
         cards=cards,
@@ -232,7 +241,26 @@ def _berlin(day: date, clock: time, now: datetime) -> datetime:
     return local
 
 
-def _card(node: LexborNode, now: datetime, top_ids: set[str]) -> AdSummary | None:
+def parse_ad(html: str) -> AdPage:
+    """The ad's own page. Without a title it is no ad page."""
+    tree = LexborHTMLParser(html)
+    title = _text(tree.css_first(AD_TITLE))
+    if not title:
+        return AdPage(is_blocked=_is_blocked(tree))
+    text = tree.css_first(AD_TEXT)
+    attributes = {}
+    for node in tree.css(AD_ATTRIBUTE):
+        name, value = " ".join(node.text(deep=False).split()), _text(node.css_first(AD_VALUE))
+        if name and value:
+            attributes[name] = value
+    try:
+        position = tuple(float(tree.css_first(p).attributes["content"]) for p in AD_POSITION)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        position = None
+    return AdPage(title, " ".join(text.text(separator=" ").split()) if text else "", attributes, position)
+
+
+def _card(node: LexborNode, now: datetime, extras: dict[str, _Extra]) -> AdSummary | None:
     link = node.css_first(TITLE)
     title = _text(link)
     href = node.attributes.get(URL_ATTR) or (link.attributes.get("href") if link else None)
@@ -245,6 +273,7 @@ def _card(node: LexborNode, now: datetime, top_ids: set[str]) -> AdSummary | Non
     posted = node.css_first(POSTED)
     posted_at, date_only = parse_posted(_text(posted), now)
     badges = _badges(node)
+    extra = extras.get(ad_id, _Extra())
     return AdSummary(
         ad_id=ad_id,
         url=urljoin(BASE_URL, href),
@@ -258,8 +287,10 @@ def _card(node: LexborNode, now: datetime, top_ids: set[str]) -> AdSummary | Non
         snippet=_text(node.css_first(SNIPPET)),
         thumb_url=_photo(node),
         shipping=SHIPPING_BADGE in badges,
-        is_top=ad_id in top_ids or posted is None,
+        is_top=extra.top or posted is None,
         is_wanted=not badges.isdisjoint(WANTED_BADGES),
+        commercial=extra.commercial,
+        photos=extra.photos,
     )
 
 
@@ -301,18 +332,28 @@ def _badges(card: LexborNode) -> set[str]:
     return {n.text(deep=False).strip() for n in card.css(BADGE) if n.parent.tag != "a"}
 
 
-def _top_ids(tree: LexborHTMLParser) -> set[str]:
-    """Ids flagged topAd in the embedded data, where every value is a [type, value] pair."""
-    ids = set()
+class _Extra(NamedTuple):
+    top: bool = False
+    commercial: bool = False
+    photos: tuple[str, ...] = ()
+
+
+def _extras(tree: LexborHTMLParser) -> dict[str, _Extra]:
+    """By ad ID, from the embedded data, where every value is a [type, value] pair."""
+    found = {}
     for island in tree.css(RESULTS_DATA):
         try:
-            for _, entry in json.loads(island.attributes["props"])["resultAds"][1]:
-                ad = entry["organicAdPreview"][1]
-                if ad["topAd"][1]:
-                    ids.add(str(ad["id"][1]))
+            entries = _plain(json.loads(island.attributes["props"])["resultAds"])
         except (ValueError, KeyError, TypeError, IndexError):
             continue  # a missing timestamp still marks top ads
-    return ids
+        for entry in entries:
+            ad = entry.get("organicAdPreview") if isinstance(entry, dict) else None
+            if not ad or "id" not in ad:
+                continue
+            photos = [i.get("xLargeUrl") for i in ad.get("imageList") or [] if isinstance(i, dict)]
+            found[str(ad["id"])] = _Extra(bool(ad.get("topAd")), ad.get("posterType") == "COMMERCIAL",
+                                          tuple(u for u in photos if u and u.startswith(PHOTO_PREFIX)))
+    return found
 
 
 def _total(tree: LexborHTMLParser) -> int | None:

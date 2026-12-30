@@ -84,6 +84,14 @@ def test_secrets_are_required_and_not_printed(monkeypatch, tmp_path):
         load_secrets(tmp_path / "none")
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "abc.def.ghi")
     assert "abc" not in repr(load_secrets(tmp_path / "none"))
+    assert load_secrets(tmp_path / "none").home is None
+    monkeypatch.setenv("HOME_LOCATION", " 50.94, 6.96 ")
+    secrets = load_secrets(tmp_path / "none")
+    assert secrets.home == (50.94, 6.96) and "50.94" not in repr(secrets)
+    monkeypatch.setenv("HOME_LOCATION", "Köln")
+    with pytest.raises(ConfigError):
+        load_secrets(tmp_path / "none")
+    monkeypatch.setenv("HOME_LOCATION", "")
     monkeypatch.setenv("DISCORD_SERVER_ID", "my server")
     with pytest.raises(ConfigError):
         load_secrets(tmp_path / "none")
