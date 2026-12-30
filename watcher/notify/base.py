@@ -7,14 +7,11 @@ from ..models import AdSummary
 
 
 class SendError(Exception):
-    """`counts` is False for trouble that is not the message's fault, which must not use up its attempts.
+    """`counts` is False for trouble that is not the message's fault, which must not use up its attempts."""
 
-    `retry_after`: seconds the messenger asked to wait, if it named a time.
-    """
-
-    def __init__(self, message: str, *, counts: bool, retry_after: float | None = None):
+    def __init__(self, message: str, *, counts: bool):
         super().__init__(message)
-        self.counts, self.retry_after = counts, retry_after
+        self.counts = counts
 
 
 class Notifier(Protocol):

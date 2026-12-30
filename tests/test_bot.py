@@ -6,11 +6,11 @@ import discord
 import pytest
 
 from tests.fake_discord import SERVER, Tap, http_error
-from tests.helpers import ad, add
+from tests.helpers import SETTINGS, ad, add
 from watcher.models import MatchStatus, SearchState
 from watcher.notify import bot as bot_module
 from watcher.notify.base import SendError
-from watcher.notify.bot import channel_name
+from watcher.notify.bot import DiscordBot, channel_name
 from watcher.storage import repo
 
 
@@ -80,7 +80,7 @@ async def test_bad_photo_falls_back_to_text(phone, bot, server, db):
 
 @pytest.mark.parametrize("error, counts", [
     (http_error(400), True), (http_error(403), False), (http_error(404), False), (http_error(503), False),
-    (OSError("offline"), False), (asyncio.TimeoutError(), False), (discord.RateLimited(90), False),
+    (OSError("offline"), False), (asyncio.TimeoutError(), False),
 ])
 async def test_send_errors(phone, bot, server, db, error, counts):
     s = await add(db)
@@ -89,7 +89,6 @@ async def test_send_errors(phone, bot, server, db, error, counts):
     with pytest.raises(SendError) as e:
         await bot.send_text(s.id, "x")
     assert e.value.counts is counts
-    assert e.value.retry_after == (90 if isinstance(error, discord.RateLimited) else None)
 
 
 async def test_without_a_connection_messages_wait(bot, server, db, monkeypatch):
@@ -268,6 +267,11 @@ async def test_unreachable_at_startup_retries(bot, server, monkeypatch):
     await asyncio.wait_for(bot._ready.wait(), 1)
     assert not server.login_errors
     await bot.stop()
+
+
+async def test_the_library_does_not_refuse_requests_with_a_daily_limit(db):
+    bot = DiscordBot("a.b.c", SERVER, db, SETTINGS, None, None)
+    assert bot.client.http.max_ratelimit_timeout is None
 
 
 async def test_bad_token_stops_the_start(bot, server):

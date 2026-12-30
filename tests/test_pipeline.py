@@ -379,7 +379,5 @@ async def test_a_run_that_gets_through_resets_the_waiting_time(db, site, watcher
 
 
 def test_resend_waiting_times():
-    offline = SendError("x", counts=False)
     for failures, seconds in enumerate((30, 60, 120, 300, 600, 600, 600)):
-        assert seconds * 0.9 <= resend_wait(failures, offline) <= seconds * 1.1
-    assert 45 <= resend_wait(3, SendError("x", counts=False, retry_after=45)) <= 46
+        assert seconds * 0.9 <= resend_wait(failures) <= seconds * 1.1

@@ -16,7 +16,7 @@ from .collector.links import LinkError, Query
 from .collector.preview import Preview, preview
 from .config import BERLIN, Settings
 from .models import AdSummary, RunStats, Search
-from .notify.base import Notifier, SendError
+from .notify.base import Notifier
 from .notify.sender import flush
 from .storage import repo
 from .storage.db import Database
@@ -27,10 +27,8 @@ RESEND_SECONDS = (30, 60, 120, 300, 600)  # after an outage; the last one repeat
 MAX_SLEEP = 30  # re-check the wall clock often, so a resend is not late after the PC slept
 
 
-def resend_wait(failures: int, error: SendError) -> float:
+def resend_wait(failures: int) -> float:
     """Seconds until the next try, after this many failures before this one."""
-    if error.retry_after is not None:
-        return error.retry_after + random.uniform(0, 1)
     return RESEND_SECONDS[min(failures, len(RESEND_SECONDS) - 1)] * random.uniform(0.9, 1.1)
 
 
@@ -131,7 +129,7 @@ class Watcher:
             if done.outage is None:
                 self._outages, self._resend_at = 0, None
             else:
-                self._resend_at = repo.now_utc() + timedelta(seconds=resend_wait(self._outages, done.outage))
+                self._resend_at = repo.now_utc() + timedelta(seconds=resend_wait(self._outages))
                 self._outages += 1
         if self._resend_at and (self._resender is None or self._resender.done()):
             self._resender = self._spawn("Resend", self._resend)

@@ -56,8 +56,10 @@ class DiscordBot:
         self.db, self.settings, self.controls = db, settings, controls
         self.builder = Builder(db, settings.search_defaults, preview, check)
         # Only the list of servers and channels: buttons and forms arrive without any permission to read messages.
+        # No max_ratelimit_timeout: it refuses every request whose limit resets later, even with plenty left,
+        # and creating channels has a limit per day.
         self.client = client or discord.Client(
-            intents=discord.Intents(guilds=True), allowed_mentions=discord.AllowedMentions.none(), max_ratelimit_timeout=60)
+            intents=discord.Intents(guilds=True), allowed_mentions=discord.AllowedMentions.none())
         for handler in (self.on_ready, self.on_guild_join, self.on_interaction):
             self.client.event(handler)
         self._ready = asyncio.Event()
@@ -216,8 +218,6 @@ class DiscordBot:
         try:
             channel = await (self._search_channel(guild, s) if s else self._control(guild))
             return (await channel.send(content, **kw)).id
-        except discord.RateLimited as e:
-            raise SendError(str(e), counts=False, retry_after=e.retry_after) from e
         except discord.HTTPException as e:
             raise SendError(f"{type(e).__name__}: {e}", counts=e.status == 400) from e
         except OFFLINE as e:
